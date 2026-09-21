@@ -257,7 +257,12 @@ class Feed:
             if interval > 0:
                 next_due += interval
                 now = time.perf_counter()
-                if now < next_due:
+                if now > next_due + interval:
+                    # Fell behind (sleep overshoot): drop the deficit instead
+                    # of blasting packets back-to-back, which overflows small
+                    # kernel socket buffers on the receiver.
+                    next_due = now + interval
+                elif now < next_due:
                     time.sleep(next_due - now)
 
         for i in range(total):

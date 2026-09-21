@@ -20,7 +20,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,7 +30,9 @@
 #include "book_builder.hpp"
 #include "decoder.hpp"
 #include "gap_tracker.hpp"
+#include "http_server.hpp"
 #include "latency.hpp"
+#include "metrics.hpp"
 #include "receiver.hpp"
 #include "recovery_client.hpp"
 #include "thread_util.hpp"
@@ -70,7 +74,10 @@ struct Options {
   std::string latency_prefix = "wiretap";
   std::string archive_dir;  // Parquet archive root ("" = off)
   std::size_t archive_ring_size = 1u << 20;
-  std::string dash_socket;  // unix dgram path for dashboard ("" = off)
+  std::string dash_socket;         // unix dgram path for dashboard ("" = off)
+  std::string config;              // TOML config file ("" = none)
+  bool log_json = false;           // structured JSON lines on stderr
+  std::uint16_t metrics_port = 0;  // 0 = no /healthz + /metrics server
 };
 
 void usage(const char* argv0) {
@@ -223,6 +230,18 @@ bool parse_args(int argc, char** argv, Options& o) {
       if (!v)
         return false;
       o.dash_socket = v;
+    } else if (a == "--config") {
+      const char* v = next("--config");
+      if (!v)
+        return false;
+      o.config = v;
+    } else if (a == "--log-json") {
+      o.log_json = true;
+    } else if (a == "--metrics-port") {
+      const char* v = next("--metrics-port");
+      if (!v)
+        return false;
+      o.metrics_port = static_cast<std::uint16_t>(std::atoi(v));
     } else if (a == "-h" || a == "--help") {
       usage(argv[0]);
       return false;
@@ -246,7 +265,7 @@ bool parse_args(int argc, char** argv, Options& o) {
 }
 
 inline double now_s() noexcept {
-  struct timespec ts {};
+  struct timespec ts{};
   ::clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 }
@@ -272,7 +291,7 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
                  wiretap::SpscRing<wiretap::BookUpdate>* archive_ring,
                  wiretap::SpscRing<wiretap::SecondStats>* stats_ring,
                  wiretap::SpscRing<wiretap::GapEvent>* gap_event_ring,
-                 std::uint64_t warmup_until_ticks) {
+                 std::uint64_t warmup_until_ticks, wiretap::MetricsSnapshot* metrics) {
   wiretap::set_current_thread_name("wiretap-dec");
   wiretap::TimeBase& tb = wiretap::TimeBase::instance();
   wiretap::Datagram d;
@@ -287,8 +306,6 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
   std::size_t gaps_reported = 0;
 
   auto push_second_stats = [&](std::uint64_t sec) {
-    if (stats_ring == nullptr)
-      return;
     wiretap::SecondStats s{};
     s.sec = sec;
     s.messages = c.messages_decoded.load(std::memory_order_relaxed) - sec_start_messages;
@@ -314,7 +331,36 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
     s.bucket_count = wiretap::dump_histogram_buckets(
         sec_lat.histogram(wiretap::LatencyStage::WireToBook), s.buckets,
         static_cast<std::uint32_t>(wiretap::kMaxHistogramBuckets));
-    stats_ring->try_push(s);  // full => drop the sample, never stall
+    if (stats_ring != nullptr) {
+      stats_ring->try_push(s);  // full => drop the sample, never stall
+    }
+    // Publish a relaxed snapshot for /metrics and soak monitoring.
+    if (metrics != nullptr) {
+      metrics->sec.store(sec, std::memory_order_relaxed);
+      metrics->msgs_this_second.store(s.messages, std::memory_order_relaxed);
+      metrics->messages_decoded.store(c.messages_decoded.load(std::memory_order_relaxed),
+                                      std::memory_order_relaxed);
+      metrics->packets_decoded.store(c.packets_decoded.load(std::memory_order_relaxed),
+                                     std::memory_order_relaxed);
+      metrics->decode_errors.store(c.decode_errors.load(std::memory_order_relaxed),
+                                   std::memory_order_relaxed);
+      metrics->ring_drops.store(s.ring_drops, std::memory_order_relaxed);
+      metrics->archive_drops.store(c.archive_drops.load(std::memory_order_relaxed),
+                                   std::memory_order_relaxed);
+      metrics->gaps_detected.store(tracker.gaps_detected(), std::memory_order_relaxed);
+      metrics->gaps_healed.store(tracker.gaps_healed(), std::memory_order_relaxed);
+      metrics->gaps_lost_episodes.store(tracker.gaps_lost_episodes(), std::memory_order_relaxed);
+      metrics->permanently_lost.store(tracker.permanently_lost(), std::memory_order_relaxed);
+      metrics->recovered.store(tracker.recovered_packets(), std::memory_order_relaxed);
+      metrics->orders.store(book != nullptr ? book->order_count() : 0, std::memory_order_relaxed);
+      metrics->wtb_count.store(s.wire_to_book.count, std::memory_order_relaxed);
+      metrics->wtb_p50.store(s.wire_to_book.p50, std::memory_order_relaxed);
+      metrics->wtb_p90.store(s.wire_to_book.p90, std::memory_order_relaxed);
+      metrics->wtb_p99.store(s.wire_to_book.p99, std::memory_order_relaxed);
+      metrics->wtb_p999.store(s.wire_to_book.p999, std::memory_order_relaxed);
+      metrics->wtb_p9999.store(s.wire_to_book.p9999, std::memory_order_relaxed);
+      metrics->wtb_max.store(s.wire_to_book.max, std::memory_order_relaxed);
+    }
     sec_lat.reset();
   };
 
@@ -424,14 +470,163 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
   push_second_stats(tb.ticks_to_realtime_ns(tb.now_ticks()) / 1000000000ull);
 }
 
+namespace {
+
+// Minimal TOML subset: comments, `key = value` (top-level only), string /
+// integer / float / bool values. Enough for a flat config file.
+bool parse_toml(const std::string& path, Options& o) {
+  std::ifstream f(path);
+  if (!f) {
+    std::fprintf(stderr, "wiretap_recv: cannot open config %s\n", path.c_str());
+    return false;
+  }
+  std::string line;
+  int lineno = 0;
+  while (std::getline(f, line)) {
+    ++lineno;
+    const std::size_t hash = line.find('#');
+    if (hash != std::string::npos)
+      line.resize(hash);
+    const std::size_t eq = line.find('=');
+    if (eq == std::string::npos)
+      continue;
+    std::string key = line.substr(0, eq);
+    std::string value = line.substr(eq + 1);
+    auto trim = [](std::string& s) {
+      const std::size_t b = s.find_first_not_of(" \t\r");
+      if (b == std::string::npos) {
+        s.clear();
+        return;
+      }
+      const std::size_t e = s.find_last_not_of(" \t\r");
+      s = s.substr(b, e - b + 1);
+    };
+    trim(key);
+    trim(value);
+    if (key.empty() || value.empty())
+      continue;
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+      value = value.substr(1, value.size() - 2);
+    auto set_int = [&](const char* name, auto* dst) {
+      if (key == name) {
+        using T = std::remove_reference_t<decltype(*dst)>;
+        *dst = static_cast<T>(std::stoll(value));
+      }
+    };
+    auto set_double = [&](const char* name, auto* dst) {
+      if (key == name) {
+        using T = std::remove_reference_t<decltype(*dst)>;
+        *dst = static_cast<T>(std::stod(value));
+      }
+    };
+    try {
+      if (key == "group")
+        o.group = value;
+      else if (key == "iface")
+        o.iface = value;
+      else if (key == "recover")
+        o.recover_addr = value;
+      else if (key == "latency_dir")
+        o.latency_dir = value;
+      else if (key == "latency_prefix")
+        o.latency_prefix = value;
+      else if (key == "archive_dir")
+        o.archive_dir = value;
+      else if (key == "dash_socket")
+        o.dash_socket = value;
+      else if (key == "mode")
+        o.mode = value == "epoll" ? wiretap::RecvMode::Epoll : wiretap::RecvMode::BusyPoll;
+      else if (key == "sched_fifo")
+        o.sched_fifo = value == "true";
+      else if (key == "build_book")
+        o.build_book = value != "false";
+      else if (key == "log_json")
+        o.log_json = value == "true";
+      else if (key == "port")
+        set_int("port", &o.port);
+      else if (key == "batch")
+        set_int("batch", &o.batch);
+      else if (key == "ring_size")
+        o.ring_size = static_cast<std::size_t>(std::stoull(value));
+      else if (key == "archive_ring_size")
+        o.archive_ring_size = static_cast<std::size_t>(std::stoull(value));
+      else if (key == "rcvbuf")
+        set_int("rcvbuf", &o.rcvbuf);
+      else if (key == "rx_core")
+        set_int("rx_core", &o.rx_core);
+      else if (key == "decode_core")
+        set_int("decode_core", &o.decode_core);
+      else if (key == "fifo_priority")
+        set_int("fifo_priority", &o.fifo_priority);
+      else if (key == "reorder_window")
+        o.reorder_window = static_cast<std::size_t>(std::stoull(value));
+      else if (key == "recover_timeout_ms")
+        set_int("recover_timeout_ms", &o.recover_timeout_ms);
+      else if (key == "metrics_port")
+        set_int("metrics_port", &o.metrics_port);
+      else if (key == "duration")
+        set_double("duration", &o.duration);
+      else if (key == "warmup")
+        set_double("warmup", &o.warmup);
+      else
+        std::fprintf(stderr, "wiretap_recv: config %s:%d: unknown key '%s'\n", path.c_str(), lineno,
+                     key.c_str());
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "wiretap_recv: config %s:%d: bad value for '%s': %s\n", path.c_str(),
+                   lineno, key.c_str(), e.what());
+      return false;
+    }
+  }
+  return true;
+}
+
+// Structured JSON logging (cold paths only). One object per line on stderr.
+class JsonLog {
+ public:
+  explicit JsonLog(std::string event) : out_("{\"event\":\"" + event + "\"") {}
+  JsonLog& kv(const std::string& k, const std::string& v) {
+    out_ += ",\"" + k + "\":\"" + v + "\"";
+    return *this;
+  }
+  JsonLog& kv(const std::string& k, std::uint64_t v) {
+    out_ += ",\"" + k + "\":" + std::to_string(v);
+    return *this;
+  }
+  JsonLog& kv(const std::string& k, int v) {
+    out_ += ",\"" + k + "\":" + std::to_string(v);
+    return *this;
+  }
+  JsonLog& kv(const std::string& k, double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.3f", v);
+    out_ += ",\"" + k + "\":" + buf;
+    return *this;
+  }
+  ~JsonLog() { std::fprintf(stderr, "%s}\n", out_.c_str()); }
+
+ private:
+  std::string out_;
+};
+
+}  // namespace
 }  // namespace
 
 int main(int argc, char** argv) {
   Options o;
+  // First pass: find --config so its values act as defaults that CLI flags
+  // (parsed second) can override.
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+      o.config = argv[i + 1];
+      break;
+    }
+  }
+  if (!o.config.empty() && !parse_toml(o.config, o))
+    return 2;
   if (!parse_args(argc, argv, o))
     return 2;
 
-  struct sigaction sa {};
+  struct sigaction sa{};
   sa.sa_handler = on_signal;
   ::sigaction(SIGINT, &sa, nullptr);
   ::sigaction(SIGTERM, &sa, nullptr);
@@ -473,14 +668,26 @@ int main(int argc, char** argv) {
   }
   const bool recovery_enabled = !o.recover_addr.empty();
 
-  std::fprintf(stderr,
-               "wiretap_recv: %s:%u iface=%s mode=%s batch=%u ring=%zu "
-               "SO_RCVBUF granted=%d\n",
-               cfg.group.c_str(), cfg.port, cfg.iface.empty() ? "any" : cfg.iface.c_str(),
-               o.mode == wiretap::RecvMode::BusyPoll ? "busy" : "epoll", o.batch, ring.capacity(),
-               rx.granted_rcvbuf());
-  std::fprintf(stderr, "wiretap_recv: timestamping: %s\n",
-               wiretap::timestamp_mechanism_name(rx.timestamp_mechanism()));
+  if (o.log_json) {
+    JsonLog("startup")
+        .kv("group", cfg.group)
+        .kv("port", static_cast<std::uint64_t>(cfg.port))
+        .kv("iface", cfg.iface.empty() ? "any" : cfg.iface)
+        .kv("mode", o.mode == wiretap::RecvMode::BusyPoll ? "busy" : "epoll")
+        .kv("batch", static_cast<std::uint64_t>(o.batch))
+        .kv("ring", static_cast<std::uint64_t>(ring.capacity()))
+        .kv("rcvbuf_granted", static_cast<std::uint64_t>(rx.granted_rcvbuf()))
+        .kv("timestamping", wiretap::timestamp_mechanism_name(rx.timestamp_mechanism()));
+  } else {
+    std::fprintf(stderr,
+                 "wiretap_recv: %s:%u iface=%s mode=%s batch=%u ring=%zu "
+                 "SO_RCVBUF granted=%d\n",
+                 cfg.group.c_str(), cfg.port, cfg.iface.empty() ? "any" : cfg.iface.c_str(),
+                 o.mode == wiretap::RecvMode::BusyPoll ? "busy" : "epoll", o.batch, ring.capacity(),
+                 rx.granted_rcvbuf());
+    std::fprintf(stderr, "wiretap_recv: timestamping: %s\n",
+                 wiretap::timestamp_mechanism_name(rx.timestamp_mechanism()));
+  }
   if (recovery_enabled) {
     std::fprintf(stderr, "wiretap_recv: gap recovery: %s:%u window=%llu timeout=%llums\n",
                  recv_host.c_str(), recv_port, static_cast<unsigned long long>(o.reorder_window),
@@ -554,6 +761,15 @@ int main(int argc, char** argv) {
     });
   }
 
+  wiretap::MetricsSnapshot metrics;
+  std::thread metrics_thread;
+  if (o.metrics_port != 0) {
+    metrics_thread = std::thread([&] {
+      wiretap::set_current_thread_name("wiretap-metrics");
+      wiretap::run_http_server(o.metrics_port, metrics, g_stop);
+    });
+  }
+
   std::thread decode_thread([&] {
     if (o.decode_core >= 0)
       wiretap::pin_cpu(o.decode_core);
@@ -561,7 +777,7 @@ int main(int argc, char** argv) {
       wiretap::set_fifo(o.fifo_priority, "decode");
     decode_loop(ring, recovered_ring, gap_ring, recovery_enabled, tracker, book.get(), dec, dec_lat,
                 rx_running, recovery_done, c, archive_ring.get(), stats_ring.get(),
-                gap_event_ring.get(), warmup_until_ticks);
+                gap_event_ring.get(), warmup_until_ticks, &metrics);
   });
 
 #if WIRETAP_HAVE_ARROW
@@ -583,9 +799,7 @@ int main(int argc, char** argv) {
     if (o.duration > 0 && elapsed >= o.duration)
       break;
     for (int i = 0; i < 10 && !g_stop.load(std::memory_order_relaxed); ++i) {
-      struct timespec nap {
-        0, 100 * 1000 * 1000
-      };  // 100 ms slices
+      struct timespec nap{0, 100 * 1000 * 1000};  // 100 ms slices
       ::nanosleep(&nap, nullptr);
     }
     const double t = now_s();
@@ -626,6 +840,10 @@ int main(int argc, char** argv) {
     recovery_thread.join();
   }
   decode_thread.join();
+  if (metrics_thread.joinable()) {
+    g_stop.store(true, std::memory_order_relaxed);
+    metrics_thread.join();
+  }
 #if WIRETAP_HAVE_ARROW
   if (archive_thread.joinable()) {
     archive_stop.store(true, std::memory_order_relaxed);
@@ -636,15 +854,29 @@ int main(int argc, char** argv) {
   const double elapsed = now_s() - t0;
   const std::uint64_t rx_total = rx.packets_received();
   const std::uint64_t msgs_total = c.messages_decoded.load(std::memory_order_relaxed);
-  std::fprintf(stderr,
-               "summary: %.2fs | packets rx %llu (%.0f pps) | messages %llu | "
-               "ring drops %llu | oversize %llu | decode errors %llu\n",
-               elapsed, static_cast<unsigned long long>(rx_total),
-               elapsed > 0 ? static_cast<double>(rx_total) / elapsed : 0.0,
-               static_cast<unsigned long long>(msgs_total),
-               static_cast<unsigned long long>(ring.drops()),
-               static_cast<unsigned long long>(rx.oversize_dropped()),
-               static_cast<unsigned long long>(c.decode_errors.load(std::memory_order_relaxed)));
+  if (o.log_json) {
+    JsonLog("summary")
+        .kv("duration", elapsed)
+        .kv("packets_rx", static_cast<std::uint64_t>(rx_total))
+        .kv("messages", static_cast<std::uint64_t>(msgs_total))
+        .kv("ring_drops", static_cast<std::uint64_t>(ring.drops()))
+        .kv("oversize", static_cast<std::uint64_t>(rx.oversize_dropped()))
+        .kv("decode_errors",
+            static_cast<std::uint64_t>(c.decode_errors.load(std::memory_order_relaxed)))
+        .kv("gaps_detected", static_cast<std::uint64_t>(tracker.gaps_detected()))
+        .kv("gaps_healed", static_cast<std::uint64_t>(tracker.gaps_healed()))
+        .kv("gaps_lost", static_cast<std::uint64_t>(tracker.permanently_lost()));
+  } else {
+    std::fprintf(stderr,
+                 "summary: %.2fs | packets rx %llu (%.0f pps) | messages %llu | "
+                 "ring drops %llu | oversize %llu | decode errors %llu\n",
+                 elapsed, static_cast<unsigned long long>(rx_total),
+                 elapsed > 0 ? static_cast<double>(rx_total) / elapsed : 0.0,
+                 static_cast<unsigned long long>(msgs_total),
+                 static_cast<unsigned long long>(ring.drops()),
+                 static_cast<unsigned long long>(rx.oversize_dropped()),
+                 static_cast<unsigned long long>(c.decode_errors.load(std::memory_order_relaxed)));
+  }
   if (book) {
     std::fprintf(stderr, "book: symbols %llu | open orders %llu | unknown refs %llu\n",
                  static_cast<unsigned long long>(book->symbol_count()),
@@ -657,10 +889,12 @@ int main(int argc, char** argv) {
       static_cast<unsigned long long>(rx.sw_stamped()),
       static_cast<unsigned long long>(rx.packets_received() - rx.hw_stamped() - rx.sw_stamped()));
   std::fprintf(stderr,
-               "gaps: detected %llu | healed %llu | permanently lost %llu | "
-               "recovered packets %llu | duplicates %llu | window drops %llu\n",
+               "gaps: detected %llu | healed %llu | lost episodes %llu | "
+               "permanently lost %llu | recovered packets %llu | duplicates %llu | "
+               "window drops %llu\n",
                static_cast<unsigned long long>(tracker.gaps_detected()),
                static_cast<unsigned long long>(tracker.gaps_healed()),
+               static_cast<unsigned long long>(tracker.gaps_lost_episodes()),
                static_cast<unsigned long long>(tracker.permanently_lost()),
                static_cast<unsigned long long>(tracker.recovered_packets()),
                static_cast<unsigned long long>(tracker.duplicates()),

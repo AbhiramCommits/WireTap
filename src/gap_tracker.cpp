@@ -113,6 +113,8 @@ void GapTracker::maybe_heal(std::uint64_t now_ticks) noexcept {
     healed_.fetch_add(1, std::memory_order_relaxed);
     const std::uint64_t heal_ns = TimeBase::instance().delta_ns(now_ticks, gap_detected_ticks_);
     ::hdr_record_value(heal_hist_, static_cast<std::int64_t>(heal_ns >= 1 ? heal_ns : 1));
+  } else {
+    lost_episodes_.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
@@ -161,6 +163,9 @@ void GapTracker::flush(std::uint64_t now_ticks) {
     }
     events_.back().end = expected_ - 1;
     gap_active_ = false;  // never "healed": the stream ended first
+    if (gap_lost_ > 0) {
+      lost_episodes_.fetch_add(1, std::memory_order_relaxed);
+    }
     (void)now_ticks;
   }
   pull_buffered();

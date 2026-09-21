@@ -38,6 +38,13 @@ namespace wiretap {
 
 namespace {
 
+std::uint64_t realtime_ns_now() noexcept {
+  struct timespec ts{};
+  ::clock_gettime(CLOCK_REALTIME, &ts);
+  return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
+         static_cast<std::uint64_t>(ts.tv_nsec);
+}
+
 #if defined(__linux__)
 constexpr int kEpollTimeoutMs = 200;
 #endif
@@ -52,7 +59,7 @@ constexpr int kMaxDrainRounds = 1024;  // fairness cap per epoll wakeup
 // Resolve an interface name to its IPv4 address (for IP_ADD_MEMBERSHIP on
 // platforms without ip_mreqn). ioctl number differs between OSes; try both.
 std::string iface_ipv4(const std::string& name) {
-  struct ifreq ifr {};
+  struct ifreq ifr{};
   std::strncpy(ifr.ifr_name, name.c_str(), IFNAMSIZ - 1);
   const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
   if (fd < 0)
@@ -82,7 +89,7 @@ std::uint64_t kernel_timestamp_ns(struct msghdr& mh,
 #if defined(__linux__)
     if (cmsg->cmsg_type == SCM_TIMESTAMPING &&
         cmsg->cmsg_len >= CMSG_LEN(sizeof(struct scm_timestamping))) {
-      struct scm_timestamping st {};
+      struct scm_timestamping st{};
       std::memcpy(&st, CMSG_DATA(cmsg), sizeof st);
       if (st.ts[2].tv_sec != 0 || st.ts[2].tv_nsec != 0) {  // raw hardware
         hw_count.fetch_add(1, std::memory_order_relaxed);
@@ -96,7 +103,7 @@ std::uint64_t kernel_timestamp_ns(struct msghdr& mh,
 #endif
 #if defined(SCM_TIMESTAMPNS)
     if (cmsg->cmsg_type == SCM_TIMESTAMPNS && cmsg->cmsg_len >= CMSG_LEN(sizeof(struct timespec))) {
-      struct timespec ts {};
+      struct timespec ts{};
       std::memcpy(&ts, CMSG_DATA(cmsg), sizeof ts);
       if (ts.tv_sec != 0 || ts.tv_nsec != 0) {
         sw_count.fetch_add(1, std::memory_order_relaxed);
@@ -147,7 +154,7 @@ bool Receiver::open_socket(std::string& err) {
   int yes = 1;
   ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
 
-  struct sockaddr_in bind_addr {};
+  struct sockaddr_in bind_addr{};
   bind_addr.sin_family = AF_INET;
   bind_addr.sin_port = htons(cfg_.port);
   bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -163,7 +170,7 @@ bool Receiver::open_socket(std::string& err) {
   local_port_ = ntohs(bind_addr.sin_port);
 
   if (cfg_.join_group) {
-    struct in_addr mcast {};
+    struct in_addr mcast{};
     if (::inet_aton(cfg_.group.c_str(), &mcast) == 0) {
       err = "invalid multicast group address '" + cfg_.group + "'";
       ::close(fd_);
@@ -171,7 +178,7 @@ bool Receiver::open_socket(std::string& err) {
       return false;
     }
 #if defined(__linux__)
-    struct ip_mreqn mreq {};
+    struct ip_mreqn mreq{};
     mreq.imr_multiaddr = mcast;
     if (!cfg_.iface.empty()) {
       mreq.imr_ifindex = static_cast<int>(::if_nametoindex(cfg_.iface.c_str()));
@@ -191,7 +198,7 @@ bool Receiver::open_socket(std::string& err) {
       return false;
     }
 #else
-    struct ip_mreq mreq {};
+    struct ip_mreq mreq{};
     mreq.imr_multiaddr = mcast;
     if (cfg_.iface.empty()) {
       mreq.imr_interface.s_addr = htonl(INADDR_ANY);
@@ -257,7 +264,7 @@ bool Receiver::open_socket(std::string& err) {
       fd_ = -1;
       return false;
     }
-    struct epoll_event ev {};
+    struct epoll_event ev{};
     ev.events = EPOLLIN | EPOLLET;
     ev.data.fd = fd_;
     if (::epoll_ctl(epfd_, EPOLL_CTL_ADD, fd_, &ev) != 0) {
@@ -324,6 +331,10 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
     return false;
 
   packets_.fetch_add(static_cast<std::uint64_t>(n), std::memory_order_relaxed);
+  // One realtime reading per batch: the kernel stamps (CLOCK_REALTIME) are
+  // anchored to the tick domain relative to THIS reading, so slow clock
+  // slews between calibration and reception cannot skew the deltas.
+  const std::uint64_t recv_realtime = realtime_ns_now();
   for (int i = 0; i < n; ++i) {
     const std::size_t len = msgs_[i].msg_len;
     bytes_.fetch_add(len, std::memory_order_relaxed);
@@ -339,7 +350,13 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
     const bool have_kernel = kern_ns != 0;
     Datagram d;
     d.recv_ts_ticks = recv_ticks;
-    d.hw_ts_ticks = have_kernel ? tb.realtime_ns_to_ticks(kern_ns) : recv_ticks;
+    if (have_kernel) {
+      const std::uint64_t age = recv_realtime > kern_ns ? recv_realtime - kern_ns : 0;
+      const std::uint64_t age_ticks = tb.ns_to_ticks(age);
+      d.hw_ts_ticks = recv_ticks > age_ticks ? recv_ticks - age_ticks : recv_ticks;
+    } else {
+      d.hw_ts_ticks = recv_ticks;
+    }
     d.length = static_cast<std::uint32_t>(len);
     std::memcpy(d.bytes.data(), iovs_[i].iov_base, len);
     if (have_kernel && recorder != nullptr &&
@@ -399,7 +416,7 @@ void Receiver::recv_loop(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
   while (!stop_.load(std::memory_order_relaxed)) {
 #if defined(__linux__)
     if (mode_ == RecvMode::Epoll) {
-      struct epoll_event ev {};
+      struct epoll_event ev{};
       const int n = ::epoll_wait(epfd_, &ev, 1, kEpollTimeoutMs);
       if (n < 0) {
         if (errno == EINTR)

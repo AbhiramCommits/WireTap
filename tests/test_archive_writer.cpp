@@ -91,7 +91,7 @@ TEST(ArchiveWriter, WritesPartitionedZstdParquetArchive) {
   ups.reserve(256);
   std::uint64_t pushed = 0;
   // Give every update a real receive timestamp so partitions land on today.
-  struct timespec now_ts {};
+  struct timespec now_ts{};
   ::clock_gettime(CLOCK_REALTIME, &now_ts);
   const std::uint64_t now_ns = static_cast<std::uint64_t>(now_ts.tv_sec) * 1000000000ull +
                                static_cast<std::uint64_t>(now_ts.tv_nsec);
@@ -236,7 +236,7 @@ TEST(ArchiveWriter, PublishesLiveSnapshotOverUnixDatagramSocket) {
   // Test-side receiver for the UDS datagram stream.
   const int rx = ::socket(AF_UNIX, SOCK_DGRAM, 0);
   ASSERT_GE(rx, 0);
-  struct sockaddr_un addr {};
+  struct sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
   std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
   ::unlink(sock_path.c_str());

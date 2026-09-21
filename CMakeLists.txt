@@ -9,6 +9,7 @@ option(WIRETAP_BUILD_TESTS "Build unit tests" ON)
 option(WIRETAP_SANITIZE "Enable AddressSanitizer + UBSan" OFF)
 option(WIRETAP_TSAN "Enable ThreadSanitizer (takes precedence over WIRETAP_SANITIZE)" OFF)
 option(WIRETAP_GPROF "Build with -pg for gprof-based profiling" OFF)
+option(WIRETAP_BUILD_FUZZER "Build the libFuzzer decode target (needs clang)" OFF)
 
 set(CMAKE_CXX_FLAGS_RELEASE "-O2")
 set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O2 -g")
@@ -43,7 +44,8 @@ add_library(wiretap
   src/time_base.cpp
   src/latency.cpp
   src/gap_tracker.cpp
-  src/recovery_client.cpp)
+  src/recovery_client.cpp
+  src/http_server.cpp)
 target_include_directories(wiretap PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
   ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -65,6 +67,16 @@ endif()
 if(WIRETAP_GPROF)
   target_compile_options(wiretap PUBLIC -pg)
   target_link_options(wiretap PUBLIC -pg)
+endif()
+
+if(WIRETAP_BUILD_FUZZER)
+  # The library must be instrumented with the sanitizer too; the fuzz runtime
+  # is only linked into the fuzz executable.
+  target_compile_options(wiretap PUBLIC -fsanitize=fuzzer-no-link,address)
+  add_executable(wiretap_fuzz tests/fuzz_decode.cpp)
+  target_compile_options(wiretap_fuzz PRIVATE -fsanitize=fuzzer-no-link,address)
+  target_link_options(wiretap_fuzz PRIVATE -fsanitize=fuzzer,address)
+  target_link_libraries(wiretap_fuzz PRIVATE wiretap)
 endif()
 
 add_executable(wiretap-dump src/main.cpp)

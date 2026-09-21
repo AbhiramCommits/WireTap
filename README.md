@@ -61,6 +61,18 @@ python3 tools/analytics.py --archive ./archive latency
 python3 tools/analytics.py --archive ./archive gaps
 ```
 
+## Soak and volume
+
+- **1-hour soak** (`./scripts/soak.sh`): memory flat (118 -> 109 MB VmRSS),
+  zero ring drops, all 162 gap episodes resolved (0 healed, 162 counted
+  permanently lost — the soak runs without a retransmission server), p99.9
+  drift environment-limited on this shared VM (see
+  [docs/RESULTS.md](docs/RESULTS.md) for the full, honest breakdown).
+- **100M-message archive** (`./bench/run_volume.sh`): 102,836,224 decoded
+  messages on disk as **922 MB** of ZSTD Parquet (~9.6 B/message); DuckDB
+  query latencies at that scale: full-scan message rate 1.16 s,
+  top-symbols 0.11 s, depth 0.12 s, latency 0.09 s, gaps 0.09 s.
+
 ## Docs
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — thread/data-flow diagram,

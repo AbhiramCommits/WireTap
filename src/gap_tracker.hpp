@@ -93,6 +93,9 @@ class GapTracker {
 
   std::uint64_t gaps_detected() const noexcept { return gaps_.load(std::memory_order_relaxed); }
   std::uint64_t gaps_healed() const noexcept { return healed_.load(std::memory_order_relaxed); }
+  std::uint64_t gaps_lost_episodes() const noexcept {
+    return lost_episodes_.load(std::memory_order_relaxed);
+  }
   std::uint64_t recovered_packets() const noexcept {
     return recovered_.load(std::memory_order_relaxed);
   }
@@ -137,6 +140,7 @@ class GapTracker {
 
   std::atomic<std::uint64_t> gaps_{0};
   std::atomic<std::uint64_t> healed_{0};
+  std::atomic<std::uint64_t> lost_episodes_{0};
   std::atomic<std::uint64_t> recovered_{0};
   std::atomic<std::uint64_t> lost_{0};
   std::atomic<std::uint64_t> dups_{0};

@@ -133,6 +133,7 @@ class ArchiveWriter {
 
   std::map<std::string, std::shared_ptr<ParquetWriter>> writers_;  // by partition
   std::uint64_t file_counter_ = 0;
+  std::string run_id_;  // unique per process: filenames never collide across restarts
   std::uint64_t last_depth_sec_ = 0;
 
   std::vector<GapEvent> recent_gaps_;  // last 20 for the live snapshot
