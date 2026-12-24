@@ -70,9 +70,10 @@ if(WIRETAP_GPROF)
 endif()
 
 if(WIRETAP_BUILD_FUZZER)
-  # The library must be instrumented with the sanitizer too; the fuzz runtime
+  # The library and every program that uses it get the sanitizer; the fuzz runtime
   # is only linked into the fuzz executable.
   target_compile_options(wiretap PUBLIC -fsanitize=fuzzer-no-link,address)
+  target_link_options(wiretap PUBLIC -fsanitize=address)
   add_executable(wiretap_fuzz tests/fuzz_decode.cpp)
   target_compile_options(wiretap_fuzz PRIVATE -fsanitize=fuzzer-no-link,address)
   target_link_options(wiretap_fuzz PRIVATE -fsanitize=fuzzer,address)
