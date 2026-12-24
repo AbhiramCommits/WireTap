@@ -38,7 +38,7 @@ namespace wiretap {
 
 namespace {
 
-std::uint64_t realtime_ns_now() noexcept {
+[[maybe_unused]] std::uint64_t realtime_ns_now() noexcept {
   struct timespec ts{};
   ::clock_gettime(CLOCK_REALTIME, &ts);
   return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
@@ -248,6 +248,15 @@ bool Receiver::open_socket(std::string& err) {
   if (cfg_.rcvbuf > 0) {
     ::setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &cfg_.rcvbuf, sizeof cfg_.rcvbuf);
   }
+#if defined(SO_BUSY_POLL)
+  if (cfg_.busy_poll_us > 0 && ::setsockopt(fd_, SOL_SOCKET, SO_BUSY_POLL, &cfg_.busy_poll_us,
+                                            sizeof cfg_.busy_poll_us) != 0) {
+    err = std::string("SO_BUSY_POLL: ") + std::strerror(errno);
+    ::close(fd_);
+    fd_ = -1;
+    return false;
+  }
+#endif
   socklen_t sz = sizeof granted_rcvbuf_;
   ::getsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &granted_rcvbuf_, &sz);
 
@@ -335,10 +344,10 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
     return false;
 
   packets_.fetch_add(static_cast<std::uint64_t>(n), std::memory_order_relaxed);
-  // One realtime reading per batch: the kernel stamps (CLOCK_REALTIME) are
-  // anchored to the tick domain relative to THIS reading, so slow clock
-  // slews between calibration and reception cannot skew the deltas.
-  const std::uint64_t recv_realtime = realtime_ns_now();
+  // Read both clocks together, once per batch. A kernel stamp (CLOCK_REALTIME) becomes ticks
+  // relative to this pair, so slow clock slews since calibration cannot skew the deltas.
+  const std::uint64_t batch_realtime = realtime_ns_now();
+  const std::uint64_t batch_ticks = tb.now_ticks();
   for (int i = 0; i < n; ++i) {
     const std::size_t len = msgs_[i].msg_len;
     bytes_.fetch_add(len, std::memory_order_relaxed);
@@ -355,9 +364,9 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
     Datagram d;
     d.recv_ts_ticks = recv_ticks;
     if (have_kernel) {
-      const std::uint64_t age = recv_realtime > kern_ns ? recv_realtime - kern_ns : 0;
+      const std::uint64_t age = batch_realtime > kern_ns ? batch_realtime - kern_ns : 0;
       const std::uint64_t age_ticks = tb.ns_to_ticks(age);
-      d.hw_ts_ticks = recv_ticks > age_ticks ? recv_ticks - age_ticks : recv_ticks;
+      d.hw_ts_ticks = batch_ticks > age_ticks ? batch_ticks - age_ticks : batch_ticks;
     } else {
       d.hw_ts_ticks = recv_ticks;
     }

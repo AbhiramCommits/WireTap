@@ -77,8 +77,9 @@ PushResult GapTracker::push(std::uint64_t seq, std::uint64_t now_ticks, const st
   p.bytes.assign(bytes, bytes + len);
   buffered_.emplace(seq, std::move(p));
   if (buffered_.size() > window_) {
-    buffered_.erase(std::prev(buffered_.end()));  // evict the furthest-out
-    wdrops_.fetch_add(1, std::memory_order_relaxed);
+    // Too far ahead to keep waiting: give up on the oldest missing packets, not on the new ones.
+    overflows_.fetch_add(1, std::memory_order_relaxed);
+    skip_to_buffered(now_ticks);
   }
 
   res.disposition = PacketDisposition::Buffered;
@@ -118,6 +119,18 @@ void GapTracker::maybe_heal(std::uint64_t now_ticks) noexcept {
   }
 }
 
+// Skips to the next packet we have; everything before it is permanently lost.
+void GapTracker::skip_to_buffered(std::uint64_t now_ticks) noexcept {
+  const std::uint64_t next_known = buffered_.begin()->first;
+  if (next_known > expected_) {
+    gap_lost_ += next_known - expected_;
+    lost_.fetch_add(next_known - expected_, std::memory_order_relaxed);
+    expected_ = next_known;
+  }
+  pull_buffered();
+  maybe_heal(now_ticks);
+}
+
 void GapTracker::advance_time(std::uint64_t now_ticks) noexcept {
   if (!gap_active_)
     return;
@@ -125,16 +138,7 @@ void GapTracker::advance_time(std::uint64_t now_ticks) noexcept {
     return;
 
   if (!buffered_.empty()) {
-    // Skip straight to the next packet we actually have; everything before it
-    // is permanently lost.
-    const std::uint64_t next_known = buffered_.begin()->first;
-    if (next_known > expected_) {
-      gap_lost_ += next_known - expected_;
-      lost_.fetch_add(next_known - expected_, std::memory_order_relaxed);
-      expected_ = next_known;
-    }
-    pull_buffered();
-    maybe_heal(now_ticks);
+    skip_to_buffered(now_ticks);
   } else {
     // Nothing buffered beyond the gap: give up on one seq and re-arm.
     ++expected_;

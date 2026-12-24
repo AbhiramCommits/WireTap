@@ -35,6 +35,7 @@
 #include "metrics.hpp"
 #include "receiver.hpp"
 #include "recovery_client.hpp"
+#include "stats.hpp"
 #include "thread_util.hpp"
 #include "time_base.hpp"
 #include "wiretap/itch.hpp"
@@ -60,6 +61,7 @@ struct Options {
   std::uint32_t batch = 32;
   std::size_t ring_size = 8192;
   int rcvbuf = 0;
+  int busy_poll_us = 0;
   int rx_core = -1;
   int decode_core = -1;
   bool sched_fifo = false;
@@ -91,6 +93,7 @@ void usage(const char* argv0) {
       "  --batch N             recvmmsg batch size (default 32)\n"
       "  --ring-size N         SPSC ring slots, power of two (default 8192)\n"
       "  --rcvbuf BYTES        requested SO_RCVBUF (default 0 = kernel default)\n"
+      "  --busy-poll-us N      SO_BUSY_POLL: poll the NIC from the receive thread (Linux)\n"
       "  --rx-core N           pin receive thread to CPU N (-1 = inherit)\n"
       "  --decode-core N       pin decode thread to CPU N (-1 = inherit)\n"
       "  --sched-fifo          try SCHED_FIFO (needs CAP_SYS_NICE)\n"
@@ -105,7 +108,10 @@ void usage(const char* argv0) {
       "  --latency-prefix STR  report file prefix (default wiretap)\n"
       "  --archive-dir DIR     write Parquet archive (book/stats/depth/gaps) here\n"
       "  --archive-ring-size N SPSC ring slots for archive updates (default 1M)\n"
-      "  --dash-socket PATH    publish 10 Hz live snapshots to a unix dgram socket\n",
+      "  --dash-socket PATH    publish 10 Hz live snapshots to a unix dgram socket\n"
+      "  --metrics-port PORT   serve /healthz and /metrics over HTTP\n"
+      "  --log-json            print startup and summary as JSON lines\n"
+      "  --config FILE         read options from a TOML file; the command line wins\n",
       argv0);
 }
 
@@ -161,6 +167,11 @@ bool parse_args(int argc, char** argv, Options& o) {
       if (!v)
         return false;
       o.rcvbuf = std::atoi(v);
+    } else if (a == "--busy-poll-us") {
+      const char* v = next("--busy-poll-us");
+      if (!v)
+        return false;
+      o.busy_poll_us = std::atoi(v);
     } else if (a == "--rx-core") {
       const char* v = next("--rx-core");
       if (!v)
@@ -390,6 +401,7 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
     if (warmup_until_ticks == 0 || t0 >= warmup_until_ticks) {
       lat.record(wiretap::LatencyStage::QueueDelay, tb.delta_ns(t0, recv_ticks));
       lat.record(wiretap::LatencyStage::DecodeTime, tb.delta_ns(t1, t0));
+      lat.record(wiretap::LatencyStage::BookTime, tb.delta_ns(t2, t1));
       lat.record(wiretap::LatencyStage::WireToBook, tb.delta_ns(t2, hw_ticks));
       sec_lat.record(wiretap::LatencyStage::QueueDelay, tb.delta_ns(t0, recv_ticks));
       sec_lat.record(wiretap::LatencyStage::DecodeTime, tb.delta_ns(t1, t0));
@@ -429,6 +441,10 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
   };
 
   auto process_datagram = [&](const wiretap::Datagram& dg, bool recovered) {
+    if (dg.length < wiretap::itch::kPacketHeaderSize) {  // no sequence number to read
+      c.decode_errors.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
     if (recovered)
       tracker.note_recovered_packet();
     const std::uint64_t seq = wiretap::itch::be64(dg.bytes.data() + wiretap::itch::kSessionLength);
@@ -552,6 +568,8 @@ bool parse_toml(const std::string& path, Options& o) {
         o.archive_ring_size = static_cast<std::size_t>(std::stoull(value));
       else if (key == "rcvbuf")
         set_int("rcvbuf", &o.rcvbuf);
+      else if (key == "busy_poll_us")
+        set_int("busy_poll_us", &o.busy_poll_us);
       else if (key == "rx_core")
         set_int("rx_core", &o.rx_core);
       else if (key == "decode_core")
@@ -645,6 +663,7 @@ int main(int argc, char** argv) {
   cfg.port = o.port;
   cfg.iface = o.iface;
   cfg.rcvbuf = o.rcvbuf;
+  cfg.busy_poll_us = o.busy_poll_us;
   cfg.batch = o.batch;
   wiretap::Receiver rx(cfg, o.mode);
   std::string err;
@@ -706,11 +725,11 @@ int main(int argc, char** argv) {
   wiretap::LatencyRecorder dec_lat;  // decode thread records the rest
 
   // Data layer: decode thread -> archive thread via lock-free rings.
-  const bool archive_enabled = !o.archive_dir.empty() || !o.dash_socket.empty();
-#if WIRETAP_HAVE_ARROW
   std::unique_ptr<wiretap::SpscRing<wiretap::BookUpdate>> archive_ring;
   std::unique_ptr<wiretap::SpscRing<wiretap::SecondStats>> stats_ring;
   std::unique_ptr<wiretap::SpscRing<wiretap::GapEvent>> gap_event_ring;
+#if WIRETAP_HAVE_ARROW
+  const bool archive_enabled = !o.archive_dir.empty() || !o.dash_socket.empty();
   std::unique_ptr<wiretap::ArchiveWriter> archive_writer;
   if (archive_enabled) {
     archive_ring = std::make_unique<wiretap::SpscRing<wiretap::BookUpdate>>(
@@ -732,7 +751,6 @@ int main(int argc, char** argv) {
   std::atomic<bool> rx_running{true};
   std::atomic<bool> recovery_done{true};  // true when recovery is disabled
   std::atomic<bool> recovery_stop{false};
-  std::atomic<bool> archive_stop{false};
   std::unique_ptr<wiretap::RecoveryClient> recovery;
   if (recovery_enabled) {
     recovery = std::make_unique<wiretap::RecoveryClient>(recv_host, recv_port);
@@ -781,6 +799,7 @@ int main(int argc, char** argv) {
   });
 
 #if WIRETAP_HAVE_ARROW
+  std::atomic<bool> archive_stop{false};
   std::thread archive_thread;
   if (archive_enabled) {
     archive_thread = std::thread([&] {
@@ -891,14 +910,14 @@ int main(int argc, char** argv) {
   std::fprintf(stderr,
                "gaps: detected %llu | healed %llu | lost episodes %llu | "
                "permanently lost %llu | recovered packets %llu | duplicates %llu | "
-               "window drops %llu\n",
+               "window overflows %llu\n",
                static_cast<unsigned long long>(tracker.gaps_detected()),
                static_cast<unsigned long long>(tracker.gaps_healed()),
                static_cast<unsigned long long>(tracker.gaps_lost_episodes()),
                static_cast<unsigned long long>(tracker.permanently_lost()),
                static_cast<unsigned long long>(tracker.recovered_packets()),
                static_cast<unsigned long long>(tracker.duplicates()),
-               static_cast<unsigned long long>(tracker.window_drops()));
+               static_cast<unsigned long long>(tracker.window_overflows()));
   if (recovery) {
     std::fprintf(stderr, "recovery: requests %llu | fetched %llu packets | errors %llu\n",
                  static_cast<unsigned long long>(recovery->requests_served()),

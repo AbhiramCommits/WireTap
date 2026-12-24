@@ -85,6 +85,9 @@ target_link_libraries(wiretap-dump PRIVATE wiretap)
 add_executable(wiretap_recv src/wiretap_recv.cpp)
 target_link_libraries(wiretap_recv PRIVATE wiretap)
 
+add_executable(itchsend tools/itchsend.cpp)
+target_link_libraries(itchsend PRIVATE wiretap)
+
 # -- Apache Arrow / Parquet archive support (optional) ----------------------
 # The archive writer needs Arrow >= 8. If Arrow is not found, the handler
 # builds without the archive/dashboard publishing (data layer disabled).

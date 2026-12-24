@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+# First process of both guests. The kernel argument role=send|receive picks the script.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmp /tmp
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null; mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null
+for m in rng-core virtio-rng failover net_failover virtio_net virtio_blk; do
+  [ -f /$m.ko ] && insmod /$m.ko
+done
+# An unseeded random generator slows every system call (random stack offset), so wait for it.
+until dmesg | grep -q "crng init done"; do sleep 0.1; done
+for a in $(cat /proc/cmdline); do case $a in role=*) role=${a#role=};; esac; done
+ip link set lo up; ip link set eth0 up
+if [ "$role" = send ]; then ip addr add 10.9.0.1/24 dev eth0; else ip addr add 10.9.0.2/24 dev eth0; fi
+ip route add 239.0.0.0/8 dev eth0
+echo "@guest $role $(uname -r) cpus=$(nproc) cmdline=$(cat /proc/cmdline)"
+sh /$role.sh
+poweroff -f

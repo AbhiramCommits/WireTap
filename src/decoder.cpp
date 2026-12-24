@@ -37,6 +37,7 @@ inline void set_symbol(char dst[8], const char* src) noexcept {
 // Decodes one message body into a BookUpdate. `body` points at the type byte;
 // the caller has already validated the length against the expected size.
 void decode_message(char type, const std::uint8_t* body, BookUpdate& u) noexcept {
+  u.exchange_ts_ns = itch::load_unaligned<itch::Header>(body).timestamp_ns();
   switch (type) {
     case itch::kAddOrderType: {
       const auto m = itch::load_unaligned<itch::AddOrder>(body);
@@ -58,6 +59,7 @@ void decode_message(char type, const std::uint8_t* body, BookUpdate& u) noexcept
       set_symbol(u.symbol, m.stock);
       return;
     }
+    case itch::kExecutedWithPriceType:  // starts with the same fields as 'E'
     case itch::kOrderExecutedType: {
       const auto m = itch::load_unaligned<itch::OrderExecuted>(body);
       u.action = Action::Executed;
@@ -89,7 +91,7 @@ void decode_message(char type, const std::uint8_t* body, BookUpdate& u) noexcept
     }
     case itch::kTradeNonCrossType: {
       const auto m = itch::load_unaligned<itch::TradeNonCross>(body);
-      u.action = Action::Executed;
+      u.action = Action::Trade;
       u.order_ref = m.order_ref_number();
       u.side = side_from(m.side);
       u.qty = m.share_qty();
@@ -98,9 +100,7 @@ void decode_message(char type, const std::uint8_t* body, BookUpdate& u) noexcept
       return;
     }
     case itch::kSystemEventType: {
-      const auto m = itch::load_unaligned<itch::SystemEvent>(body);
       u.action = Action::SystemEvent;
-      u.exchange_ts_ns = m.timestamp_ns();
       return;
     }
     default:

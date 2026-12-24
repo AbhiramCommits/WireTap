@@ -1,5 +1,5 @@
 // GapTracker unit tests: in-order fast path, gap + heal, duplicates,
-// timeout -> permanently lost, window overflow, flush semantics.
+// timeout -> permanently lost, full window, flush semantics.
 
 #include <gtest/gtest.h>
 
@@ -142,16 +142,34 @@ TEST(GapTracker, TimeoutWithoutBufferedAdvancesOneAndRearms) {
   EXPECT_EQ(tracker.expected_sequence(), 11u);
 }
 
-TEST(GapTracker, WindowOverflowDropsFurthestOut) {
+TEST(GapTracker, FullWindowGivesUpOnlyTheMissingPackets) {
   wt::TimeBase::instance().initialize();
   wt::GapTracker tracker(/*window=*/4, /*timeout_ns=*/60000000000ull);
   std::vector<std::uint64_t> applied;
   push_and_drain(tracker, 1, applied);
   for (std::uint64_t s = 5; s <= 20; ++s)
     push_and_drain(tracker, s, applied);
-  // 16 packets arrive into a 4-slot window: 12 must be evicted.
-  EXPECT_EQ(tracker.window_drops(), 12u);
+  // 2, 3 and 4 never arrive. The fifth waiting packet (9) ends the wait; nothing else is lost.
+  EXPECT_EQ(tracker.window_overflows(), 1u);
+  EXPECT_EQ(tracker.permanently_lost(), 3u);
+  EXPECT_FALSE(tracker.gap_active());
+  ASSERT_EQ(applied.size(), 17u);
+  for (std::size_t i = 1; i < applied.size(); ++i)
+    EXPECT_EQ(applied[i], i + 4);
+}
+
+TEST(GapTracker, FullWindowSkipsOneGapAtATime) {
+  wt::TimeBase::instance().initialize();
+  wt::GapTracker tracker(/*window=*/4, /*timeout_ns=*/60000000000ull);
+  std::vector<std::uint64_t> applied;
+  for (std::uint64_t s : {1, 3, 4, 6, 7, 8})  // 2 and 5 are missing; 8 overflows the window
+    push_and_drain(tracker, s, applied);
+  EXPECT_EQ(applied, (std::vector<std::uint64_t>{1, 3, 4}));
   EXPECT_TRUE(tracker.gap_active());
+  push_and_drain(tracker, 5, applied);  // late, but still in time
+  EXPECT_EQ(applied, (std::vector<std::uint64_t>{1, 3, 4, 5, 6, 7, 8}));
+  EXPECT_EQ(tracker.permanently_lost(), 1u);
+  EXPECT_FALSE(tracker.gap_active());
 }
 
 TEST(GapTracker, FlushMarksRemainderLostAndReleasesWindow) {

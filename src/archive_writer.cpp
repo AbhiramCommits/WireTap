@@ -132,25 +132,6 @@ void civil_date(std::uint64_t epoch_ns, char date[11], int& hour) {
 
 }  // namespace
 
-std::uint32_t dump_histogram_buckets(struct ::hdr_histogram* h, HistogramBucket* out,
-                                     std::uint32_t max) {
-  if (h == nullptr || out == nullptr || max == 0)
-    return 0;
-  // hdr_iter_init() uses the "all values" iteration: one step per occupied
-  // bucket, with the count in iter.count and the value in iter.value.
-  struct hdr_iter iter{};
-  ::hdr_iter_init(&iter, h);
-  std::uint32_t n = 0;
-  while (n < max && ::hdr_iter_next(&iter)) {
-    if (iter.count <= 0)
-      continue;
-    out[n].value = static_cast<std::uint64_t>(iter.value);
-    out[n].count = static_cast<std::uint64_t>(iter.count);
-    ++n;
-  }
-  return n;
-}
-
 // One open Parquet file per (date, symbol, hour) partition.
 struct ArchiveWriter::ParquetWriter {
   std::unique_ptr<parquet::arrow::FileWriter> writer;

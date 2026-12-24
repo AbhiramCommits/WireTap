@@ -63,6 +63,7 @@ struct ReceiverConfig {
   bool join_group = true;    // false for unicast/loopback testing
   int rcvbuf = 0;            // requested SO_RCVBUF; 0 = kernel default
   std::uint32_t batch = 32;  // recvmmsg batch size
+  int busy_poll_us = 0;      // SO_BUSY_POLL: let the socket poll the NIC (Linux); 0 = off
 };
 
 class Receiver {

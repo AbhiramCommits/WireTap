@@ -18,3 +18,8 @@ tools/dashboard/frontend/dist/
 wiretap-latency.json
 bench/results/
 gmon.out
+
+# market data and guest images
+/data/
+/.vm/
+.DS_Store

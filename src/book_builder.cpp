@@ -96,6 +96,7 @@ void BookBuilder::apply(const BookUpdate& u) {
     }
 
     case Action::SystemEvent:
+    case Action::Trade:
     case Action::None:
     default:
       break;  // not book state

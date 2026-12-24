@@ -20,6 +20,7 @@ enum class LatencyStage : std::uint8_t {
   WireToUserspace = 0,  // recv_ts - hw/kernel_ts (receiver thread)
   QueueDelay,           // decode_start_ts - recv_ts  (ring dwell)
   DecodeTime,           // decode_end_ts - decode_start_ts
+  BookTime,             // book_applied_ts - decode_end_ts
   WireToBook,           // book_applied_ts - hw/kernel_ts (headline)
   kCount
 };
