@@ -23,7 +23,7 @@ class OrderTable {
 
  public:
   explicit OrderTable(std::size_t expected) {
-    std::size_t n = 16;
+    std::size_t n = kMinSlots;
     while (n * 3 / 4 < expected)
       n *= 2;
     allocate(n);
@@ -81,6 +81,9 @@ class OrderTable {
   std::uint64_t growths() const noexcept { return growths_; }
 
  private:
+  static constexpr std::size_t kMinSlots = 16;
+  static constexpr unsigned kMinShift = 60;  // 64 - log2(kMinSlots)
+
   // Reference numbers mostly count upwards; the multiplication spreads them over the table.
   std::size_t home(std::uint64_t ref) const noexcept {
     return static_cast<std::size_t>((ref * 0x9E3779B97F4A7C15ull) >> shift_);
@@ -89,8 +92,8 @@ class OrderTable {
   void allocate(std::size_t n) {
     slots_.assign(n, Slot{});
     mask_ = n - 1;
-    shift_ = 64;
-    for (; n > 1; n /= 2)
+    shift_ = kMinShift;
+    for (std::size_t m = kMinSlots; m < n; m *= 2)
       --shift_;
   }
 
@@ -105,7 +108,7 @@ class OrderTable {
 
   std::vector<Slot> slots_;
   std::size_t mask_ = 0;
-  unsigned shift_ = 64;
+  unsigned shift_ = kMinShift;
   std::size_t size_ = 0;
   std::uint64_t growths_ = 0;
 };
