@@ -88,6 +88,8 @@ class Feed:
         self.symbols = symbols
         self.nsym = len(symbols)
         self.locate = {s: i + 1 for i, s in enumerate(symbols)}
+        # Each symbol has a fixed middle price between $10.00 and $105.00, in units of $0.0001.
+        self.mid = {s: 100_000 + 50_000 * (i % 20) for i, s in enumerate(symbols)}
         self.drop_rate = drop_rate
         self.mpp = mpp
         self.max_packet = max_packet
@@ -100,6 +102,11 @@ class Feed:
         # Rebind hot RNG helpers as locals (getrandbits avoids randint's
         # Python-level range machinery).
         self._bits = self.rng.getrandbits
+
+    def _price(self, symbol, side, r):
+        """Bids lie 1 to 50 cents below the middle and asks above, so the book never crosses."""
+        offset = 100 * (1 + r % 50)
+        return self.mid[symbol] + (offset if side == "S" else -offset)
 
     # -- order book state ---------------------------------------------------
 
@@ -166,7 +173,7 @@ class Feed:
         if typ == "A" or typ == "F":
             symbol = self.symbols[bits(32) % self.nsym]
             side = "B" if bits(1) else "S"
-            price = 10_000 + bits(32) % 990_001
+            price = self._price(symbol, side, bits(32))
             qty = 1 + bits(32) % 5_000
             ref = self.next_ref
             self.next_ref = ref + 1
@@ -195,7 +202,7 @@ class Feed:
             remove(order)
             return message("D", order.symbol, ("", "-", 0, 0, order.ref, 0, "DELETED"), order.ref)
         if typ == "U":
-            new_price = max(1_000, order.price + (bits(32) % 4_001) - 2_000)
+            new_price = self._price(order.symbol, order.side, bits(32))
             new_qty = 1 + bits(32) % 5_000
             new_ref = self.next_ref
             self.next_ref = new_ref + 1

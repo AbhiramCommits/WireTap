@@ -129,6 +129,19 @@ TEST(BookBuilder, ReplaceInheritsSymbolAndSide) {
   EXPECT_EQ(book.order_count(), 1u);
 }
 
+TEST(BookBuilder, DescribeFillsInSymbolAndSide) {
+  wt::BookBuilder book;
+  book.apply(add('B', wt::Side::Sell, 50000, 100, 10));
+  for (wt::BookUpdate u : {exec(10, 5), del(10), replace(10, 11, 51000, 150)}) {
+    book.describe(u);
+    EXPECT_EQ(u.symbol[0], 'B');
+    EXPECT_EQ(u.side, wt::Side::Sell);
+  }
+  wt::BookUpdate unknown = del(99);
+  book.describe(unknown);
+  EXPECT_EQ(unknown.symbol[0], '\0');
+}
+
 TEST(BookBuilder, MergesSamePriceLevels) {
   wt::BookBuilder book;
   book.apply(add('C', wt::Side::Buy, 77000, 250, 1));

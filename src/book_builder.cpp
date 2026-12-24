@@ -100,6 +100,18 @@ void BookBuilder::apply(const BookUpdate& u) {
   order_count_.store(orders_.size(), std::memory_order_relaxed);
 }
 
+void BookBuilder::describe(BookUpdate& u) noexcept {
+  std::uint64_t ref = 0;
+  if (u.action == Action::Executed || u.action == Action::Canceled || u.action == Action::Deleted)
+    ref = u.order_ref;
+  else if (u.action == Action::Replaced)
+    ref = u.order_ref_old;
+  if (const OrderRecord* o = orders_.find(ref)) {
+    std::memcpy(u.symbol, o->book->name, 8);
+    u.side = o->side;
+  }
+}
+
 bool BookBuilder::snapshot(const char symbol[8], std::size_t depth, DepthSnapshot& out) const {
   out.bids.clear();
   out.asks.clear();

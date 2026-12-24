@@ -39,6 +39,10 @@ class BookBuilder {
 
   void apply(const BookUpdate& u);
 
+  // Fills in the symbol and side of an execution, cancel, delete or replace, whose messages carry
+  // only an order reference. Call it before apply(). Leaves `u` alone if the order is unknown.
+  void describe(BookUpdate& u) noexcept;
+
   // Top-`depth` snapshot of `symbol`'s book. Returns false if the symbol has
   // never been seen; otherwise fills `out` (always clears it first).
   bool snapshot(const char symbol[8], std::size_t depth, DepthSnapshot& out) const;

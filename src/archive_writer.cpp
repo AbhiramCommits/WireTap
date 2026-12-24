@@ -659,6 +659,7 @@ void ArchiveWriter::drain(SpscRing<BookUpdate>& updates, SpscRing<SecondStats>& 
                           SpscRing<GapEvent>& gaps) {
   BookUpdate u;
   while (updates.try_pop(u)) {
+    book_.describe(u);
     pending_updates_.push_back(u);
     book_.apply(u);
   }
