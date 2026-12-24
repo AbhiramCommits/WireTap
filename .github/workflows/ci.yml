@@ -73,7 +73,7 @@ jobs:
         run: ./build-fuzz/wiretap_fuzz tests/fuzz/corpus -max_total_time=60
 
   format-tidy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # clang-format 18
     steps:
       - uses: actions/checkout@v4
 
