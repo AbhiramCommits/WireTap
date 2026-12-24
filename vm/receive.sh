@@ -1,16 +1,18 @@
 # Receiving guest: for each cell, apply its settings, run wiretap_recv, print the results.
-irq=$(grep -l . /proc/irq/*/virtio*-input.0/../smp_affinity_list 2>/dev/null | head -1)
-rx_default=$(ethtool -g eth0 2>/dev/null | awk '/^RX:/ {v=$2} END {print v}')
+irqs=$(awk '/virtio.*(input|output)/ {sub(":", "", $1); print $1}' /proc/interrupts)
+irq_cpus() { for i in $irqs; do echo "$1" > /proc/irq/$i/smp_affinity_list; done; }  # e.g. irq_cpus 1
 echo "@nic $(ethtool -i eth0 | tr '\n' ' ') | $(ethtool -T eth0 | tr '\n\t' '  ')"
-echo "@rings $(ethtool -g eth0 2>&1 | tr '\n\t' '  ') | irq ${irq:-none}"
+echo "@rings $(ethtool -g eth0 2>&1 | tr '\n\t' '  ')"
+echo "@coalescing $(ethtool -c eth0 2>&1 | tr '\n\t' '  ') | set rx-usecs 0: $(ethtool -C eth0 rx-usecs 0 2>&1 | tr '\n' ' ')"
+echo "@isolated cpus=$(cat /sys/devices/system/cpu/isolated) nohz_full=$(cat /sys/devices/system/cpu/nohz_full 2>/dev/null)"
+echo "@idle governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo none) states=$(ls -d /sys/devices/system/cpu/cpu0/cpuidle/state* 2>/dev/null | wc -l)"
 
 defaults() {
   PROFILE=
   sysctl -qw net.core.rmem_max=212992 net.core.busy_poll=0 net.core.busy_read=0 \
     net.core.netdev_max_backlog=1000 net.core.netdev_budget=300
   echo madvise > /sys/kernel/mm/transparent_hugepage/enabled
-  [ -n "$irq" ] && echo "0-$(($(nproc) - 1))" > "$irq" 2>/dev/null
-  return 0
+  irq_cpus "0-$(($(nproc) - 1))"
 }
 udp() { awk '/^Udp:/ {if (n++) print $4, $6}' /proc/net/snmp; }            # InErrors RcvbufErrors
 nic() { awk -F'[: ]+' '/eth0/ {print $4, $6}' /proc/net/dev; }              # rx packets, rx drops

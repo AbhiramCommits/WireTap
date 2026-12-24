@@ -124,7 +124,7 @@ std::shared_ptr<parquet::WriterProperties> writer_properties() {
 // "YYYY-MM-DD" and hour from epoch nanoseconds.
 void civil_date(std::uint64_t epoch_ns, char date[11], int& hour) {
   const std::time_t t = static_cast<std::time_t>(epoch_ns / 1000000000ull);
-  struct tm tm{};
+  struct tm tm {};
   ::gmtime_r(&t, &tm);
   std::snprintf(date, 11, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
   hour = tm.tm_hour;
@@ -142,7 +142,7 @@ ArchiveWriter::ArchiveWriter(std::string archive_dir, std::string dash_socket_pa
     : archive_dir_(std::move(archive_dir)), dash_socket_path_(std::move(dash_socket_path)) {
   // Unique run id so a restarted handler never truncates a previous run's
   // files (FileOutputStream::Open truncates; filenames must be unique).
-  struct timespec ts{};
+  struct timespec ts {};
   ::clock_gettime(CLOCK_REALTIME, &ts);
   run_id_ = std::to_string(static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
                            static_cast<std::uint64_t>(ts.tv_nsec)) +
@@ -639,7 +639,7 @@ void ArchiveWriter::publish_snapshot() {
   }
   out += "}}";
 
-  struct sockaddr_un addr{};
+  struct sockaddr_un addr {};
   addr.sun_family = AF_UNIX;
   std::strncpy(addr.sun_path, dash_socket_path_.c_str(), sizeof(addr.sun_path) - 1);
   const ssize_t sent = ::sendto(dash_fd_, out.data(), out.size(), MSG_DONTWAIT | MSG_NOSIGNAL,

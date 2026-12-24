@@ -3,7 +3,7 @@
 # holds at least 100 million decoded messages, then measure on-disk size and
 # DuckDB query latency for every analytics query at that scale.
 #
-#   ./bench/run_volume.sh [--target-messages 100000000] [--rate 500000]
+#   ./scripts/volume.sh [--target-messages 100000000] [--rate 500000]
 #
 # Outputs bench/results/volume-<ts>/{report.json, queries.txt} and prints the
 # numbers. The archive itself lives under bench/results/volume-<ts>/archive

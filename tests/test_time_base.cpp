@@ -42,7 +42,7 @@ TEST(TimeBase, DeltaConversionRoundTrip) {
 TEST(TimeBase, RealtimeMappingMatchesWallClock) {
   wt::TimeBase& tb = wt::TimeBase::instance();
   tb.initialize();
-  struct timespec ts{};
+  struct timespec ts {};
   ::clock_gettime(CLOCK_REALTIME, &ts);
   const std::uint64_t wall = static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
                              static_cast<std::uint64_t>(ts.tv_nsec);

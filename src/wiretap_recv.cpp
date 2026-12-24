@@ -283,7 +283,7 @@ bool parse_args(int argc, char** argv, Options& o) {
 }
 
 inline double now_s() noexcept {
-  struct timespec ts{};
+  struct timespec ts {};
   ::clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 }
@@ -656,7 +656,7 @@ int main(int argc, char** argv) {
   if (!parse_args(argc, argv, o))
     return 2;
 
-  struct sigaction sa{};
+  struct sigaction sa {};
   sa.sa_handler = on_signal;
   ::sigaction(SIGINT, &sa, nullptr);
   ::sigaction(SIGTERM, &sa, nullptr);
@@ -830,7 +830,9 @@ int main(int argc, char** argv) {
     if (o.duration > 0 && elapsed >= o.duration)
       break;
     for (int i = 0; i < 10 && !g_stop.load(std::memory_order_relaxed); ++i) {
-      struct timespec nap{0, 100 * 1000 * 1000};  // 100 ms slices
+      struct timespec nap {
+        0, 100 * 1000 * 1000
+      };  // 100 ms slices
       ::nanosleep(&nap, nullptr);
     }
     const double t = now_s();

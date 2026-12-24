@@ -17,7 +17,7 @@ namespace wiretap {
 namespace {
 
 std::uint64_t wall_clock_ns(clockid_t clock) noexcept {
-  struct timespec ts{};
+  struct timespec ts {};
   ::clock_gettime(clock, &ts);
   return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
          static_cast<std::uint64_t>(ts.tv_nsec);

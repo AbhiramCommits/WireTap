@@ -1,0 +1,4 @@
+# Run with the kernel arguments "isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3 irqaffinity=0,1"
+isolated;sysctl -qw net.core.rmem_max=134217728 && irq_cpus 0-1;--rate 2000000 --replay-from 9:30 --duration 10;--mode busy --rx-core 2 --decode-core 3 --rcvbuf 67108864 --warmup 3.9
+isolated-irq-1;sysctl -qw net.core.rmem_max=134217728 && irq_cpus 1;--rate 2000000 --replay-from 9:30 --duration 10;--mode busy --rx-core 2 --decode-core 3 --rcvbuf 67108864 --warmup 3.9
+isolated-fifo;sysctl -qw net.core.rmem_max=134217728 && irq_cpus 0-1;--rate 2000000 --replay-from 9:30 --duration 10;--mode busy --rx-core 2 --decode-core 3 --sched-fifo --rcvbuf 67108864 --warmup 3.9

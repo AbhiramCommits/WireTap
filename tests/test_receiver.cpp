@@ -62,7 +62,7 @@ void run_loopback_test(wt::RecvMode mode) {
 
   const int sfd = ::socket(AF_INET, SOCK_DGRAM, 0);
   ASSERT_GE(sfd, 0);
-  struct sockaddr_in dst{};
+  struct sockaddr_in dst {};
   dst.sin_family = AF_INET;
   dst.sin_port = htons(rx.local_port());
   dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);

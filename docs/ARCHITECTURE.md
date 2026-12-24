@@ -24,7 +24,7 @@ producer drops the sample and counts it — it never blocks.**
 | Thread | Pinned | What it does | What it never does |
 |---|---|---|---|
 | rx | `--rx-core` | recvmmsg/recvmsg, kernel timestamp extraction, `wire_to_userspace` recording, push to ring | decode, allocate, log, lock |
-| decode | `--decode-core` | bounds-checked decode, gap tracking + reorder window, book apply, latency recording, per-second stats, pushes to downstream rings | block on IO, allocate beyond the gap path |
+| decode | `--decode-core` | bounds-checked decode, gap tracking + reorder window, book apply, latency recording, per-second stats, pushes to downstream rings | block on IO, grow the order table (below `--max-orders`) |
 | archive | — | Parquet writer (ZSTD, ~1M-row groups), depth/stats/gaps tables, 10 Hz dashboard snapshots | touch hot-path state (it owns a second BookBuilder fed by the same stream) |
 | recovery | — | TCP fetches of missing sequence ranges from the retransmission server | run on the hot path at all |
 
@@ -39,9 +39,9 @@ producer drops the sample and counts it — it never blocks.**
    datagrams into preallocated buffers. Per datagram the kernel timestamp is
    normalized into TSC ticks; `recv_ts` is `rdtsc()`.
    `wire_to_userspace = recv_ts - kernel_ts` is recorded into the rx thread's
-   private HdrHistogram. The datagram (bytes + two tick timestamps) is copied
-   into the SPSC ring.
-3. **rx → decode thread**: the decode thread pops the ring. Per packet it
+   private HdrHistogram. The received bytes and the two timestamps are written
+   straight into the next free slot of the SPSC ring.
+3. **rx → decode thread**: the decode thread reads the oldest slot in place. Per packet it
    records `queue_delay = decode_start - recv_ts` (ring dwell), runs the
    bounds-checked decode, applies the updates to the limit order book, and
    records `decode_time` and `wire_to_book = book_applied - kernel_ts`.
@@ -49,9 +49,9 @@ producer drops the sample and counts it — it never blocks.**
    gap tracker. In order → applied immediately. A jump opens a GapEvent, the
    packet is buffered in the reorder window (default 1024), a GapRequest goes
    to the recovery thread, and the TCP retransmission server supplies the
-   missing range. The window drains in sequence order once healed; after
-   `--recover-timeout-ms` the remainder is declared permanently lost and
-   processing continues.
+   missing range. The window drains in sequence order once healed. After
+   `--recover-timeout-ms`, or as soon as the window is full, the missing packets
+   are declared permanently lost and processing continues with the waiting ones.
 5. **Decode → archive thread**: BookUpdates, per-second stats (including the
    full wire_to_book bucket distribution), and closed gap events flow through
    three SPSC rings. The archive thread writes Parquet (hive-partitioned
@@ -93,11 +93,12 @@ sample is dropped and counted (`archive_drops`) and the feed keeps flowing.
 The alternative — blocking or resizing — would couple disk latency to market
 data latency, which is exactly backwards.
 
-**No alloc, no lock, no log on rx/decode.** Batch buffers, cmsg space, ring
-slots, and the update vector are all allocated at startup; the gap path is the
-only place the decode thread allocates, and it allocates only when a gap
-actually opens. Latency recording is per-thread into private HdrHistograms
-(3 significant digits, 1 ns..10 s), merged only after the threads join.
+**Memory first, then packets.** Batch buffers, cmsg space, ring slots, the update vector and the order
+table are allocated and touched at startup. The order table is one flat array for `--max-orders` open
+orders (default 2 million). It used to be a `std::unordered_map`; every time that doubled, the decode
+thread stopped for tens of milliseconds ([measurements](measurements.md)). What still allocates: a new
+price level (`std::map`), the first order of a symbol, and packets waiting in the reorder window. Neither
+thread locks or logs. Latency goes into one HdrHistogram per thread, merged after the threads join.
 
 **Bounds-checked, exception-free decode.** `decode_packet` returns an error
 enum for malformed input and never reads past the buffer (unit tests include
@@ -105,7 +106,7 @@ every truncation point, a canary, a guard page, and an ASan build). It is
 `noexcept`: on OOM the process terminates rather than unwinding a market-data
 handler.
 
-**Honest timestamps.** The shutdown report prints `hw=/sw=/userspace=` counts.
+**Where a timestamp came from.** The shutdown report prints `hw=/sw=/userspace=` counts.
 If the NIC never produced a hardware stamp, the number says so — a software
 stamp is never presented as a hardware one, and if no kernel stamp exists at
 all, `wire_to_userspace` simply has no samples for that run.

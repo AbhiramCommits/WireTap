@@ -1,51 +1,51 @@
-# Wire Format
+# Wire format
 
-MoldUDP64-style framing carrying a simplified NASDAQ TotalView-ITCH 5.0
-message subset. One UDP datagram (or capture-file record) = one packet.
+NASDAQ TotalView-ITCH 5.0 messages in MoldUDP64-style packets. One UDP datagram is one packet.
 
 ## Packet
 
-| Offset | Size | Field           | Endianness |
+| Offset | Size | Field           | Encoding   |
 |--------|------|-----------------|------------|
-| 0      | 10   | session         | alpha      |
-| 10     | 8    | sequence_number | big        |
-| 18     | 2    | message_count   | big        |
+| 0      | 10   | session         | text       |
+| 10     | 8    | sequence_number | big-endian |
+| 18     | 2    | message_count   | big-endian |
 | 20     | ...  | messages        |            |
 
-`session` is 10 alpha bytes (this generator writes `WIRETAP001`). Sequence
-numbers are per-session, start at 1 and increment for every packet, including
-dropped ones.
+Each message is `length u16 | payload`. This is also how the day files at
+[emi.nasdaq.com/ITCH](https://emi.nasdaq.com/ITCH/) store messages, so `tools/itchsend.cpp` copies them
+unchanged.
 
-Each message is `length u16 BE | payload`, where `length` covers the payload
-only (minimum 1).
+**Difference from MoldUDP64:** there, the sequence number counts messages. Here it counts packets: it
+starts at 1 and goes up by 1 with every packet, including dropped ones. Heartbeats and end-of-session
+packets are not handled.
 
-## Messages (ITCH 5.0 field layout)
+## Messages
 
-Alpha fields are left-justified and space padded. Prices are 4-byte unsigned
-with 4 implied decimal places (ticks). Timestamps are 6-byte nanoseconds since
-midnight.
+Layouts follow the ITCH 5.0 specification. Text is left-justified and padded with spaces, prices are u32
+with 4 implied decimals, and all numbers are big-endian. Every message starts with the same 11 bytes:
 
-| Type | Name           | Size | Fields                                                                 |
-|------|----------------|------|------------------------------------------------------------------------|
-| A    | AddOrder       | 26   | order_ref u64, side c, shares u32, stock 8s, price u32                  |
-| F    | AddOrderMPID   | 30   | order_ref u64, side c, shares u32, stock 8s, price u32, attribution 4s |
-| E    | OrderExecuted  | 21   | order_ref u64, exec_shares u32, match_number u64                       |
-| X    | OrderCancel    | 13   | order_ref u64, canceled_shares u32                                     |
-| D    | OrderDelete    | 9    | order_ref u64                                                          |
-| U    | OrderReplace   | 25   | old_ref u64, new_ref u64, shares u32, price u32                        |
-| P    | TradeNonCross  | 34   | order_ref u64, side c, shares u32, stock 8s, price u32, match_number u64 |
-| S    | SystemEvent    | 8    | timestamp u48 (ns since midnight), event_code c                         |
+`type c | stock_locate u16 | tracking_number u16 | timestamp u48 (nanoseconds since midnight)`
 
-System event codes: `O` start of messages, `S` start of system hours,
-`C` end of system hours, `E` end of messages.
+| Type | Name              | Size | Fields after the first 11 bytes                                  |
+|------|-------------------|------|------------------------------------------------------------------|
+| A    | AddOrder          | 36   | order_ref u64, side c, shares u32, stock 8s, price u32           |
+| F    | AddOrderMPID      | 40   | the same, then attribution 4s                                    |
+| E    | OrderExecuted     | 31   | order_ref u64, exec_shares u32, match_number u64                 |
+| C    | ExecutedWithPrice | 36   | the same, then printable c, exec_price u32                       |
+| X    | OrderCancel       | 23   | order_ref u64, canceled_shares u32                               |
+| D    | OrderDelete       | 19   | order_ref u64                                                    |
+| U    | OrderReplace      | 35   | old_ref u64, new_ref u64, shares u32, price u32                  |
+| P    | TradeNonCross     | 44   | order_ref u64, side c, shares u32, stock 8s, price u32, match u64 |
+| S    | SystemEvent       | 12   | event_code c                                                     |
+
+All other types (stock directory, halts, auctions, ...) are skipped by their length.
 
 ## Decoder behavior
 
 `Decoder::decode_packet` is strictly bounds-checked: it never reads past the
 buffer and returns `DecodeError::{TruncatedHeader,TruncatedMessage,
-BadMessageLength}` on malformed input. Unknown message types are skipped using
-their declared length, so the decoder stays forward-compatible with messages
-outside the subset.
+BadMessageLength}` on malformed input. Other message types are skipped using
+their declared length.
 
 ## Normalized updates
 
@@ -55,10 +55,13 @@ Each message maps to one `wiretap::BookUpdate` (see
 | Wire | BookUpdate.action |
 |------|-------------------|
 | A, F | Added             |
-| E, P | Executed          |
+| E, C | Executed          |
+| P    | Trade (against a hidden order; the book does not change) |
 | X    | Canceled          |
 | D    | Deleted           |
 | U    | Replaced (`order_ref` = new ref, `order_ref_old` = original ref) |
-| S    | SystemEvent (exchange_ts_ns set) |
+| S    | SystemEvent       |
+
+`exchange_ts_ns` is set on every update.
 
 Fields a message does not carry (e.g. symbol on `D`/`U`/`S`) are zeroed.

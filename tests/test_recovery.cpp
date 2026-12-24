@@ -103,7 +103,7 @@ class TestRetransmitServer {
       return false;
     int yes = 1;
     ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-    struct sockaddr_in addr{};
+    struct sockaddr_in addr {};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
@@ -133,7 +133,7 @@ class TestRetransmitServer {
  private:
   void run() {
     while (!stop_) {
-      struct pollfd pfd{};
+      struct pollfd pfd {};
       pfd.fd = listen_fd_;
       pfd.events = POLLIN;
       const int rc = ::poll(&pfd, 1, 50);

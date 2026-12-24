@@ -29,7 +29,7 @@ int connect_timeout(const std::string& host, std::uint16_t port, int ms) {
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0)
     return -1;
-  struct sockaddr_in addr{};
+  struct sockaddr_in addr {};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
   if (::inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
@@ -41,7 +41,7 @@ int connect_timeout(const std::string& host, std::uint16_t port, int ms) {
           static_cast<int>(static_cast<unsigned>(flags) | static_cast<unsigned>(O_NONBLOCK)));
   int rc = ::connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof addr);
   if (rc != 0 && errno == EINPROGRESS) {
-    struct pollfd pfd{};
+    struct pollfd pfd {};
     pfd.fd = fd;
     pfd.events = POLLOUT;
     rc = ::poll(&pfd, 1, ms);
@@ -108,7 +108,7 @@ bool RecoveryClient::fetch_range(std::uint64_t start, std::uint64_t end,
   std::vector<std::uint8_t> buf;
   char tmp[65536];
   for (;;) {
-    struct pollfd pfd{};
+    struct pollfd pfd {};
     pfd.fd = fd;
     pfd.events = POLLIN;
     const int prc = ::poll(&pfd, 1, kReadTimeoutMs);

@@ -44,7 +44,7 @@ inline bool set_fifo(int priority, const char* role) noexcept {
   (void)priority;
   (void)role;
 #if defined(__linux__)
-  struct sched_param param{};
+  struct sched_param param {};
   param.sched_priority = priority;
   if (::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &param) == 0) {
     return true;

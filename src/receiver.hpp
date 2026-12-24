@@ -139,8 +139,8 @@ class Receiver {
 #else
   std::unique_ptr<std::uint8_t[]> buf_;
   std::unique_ptr<std::uint8_t[]> ctrl_buf_;  // single cmsg space
-  struct iovec iov_{};
-  struct msghdr msg_{};
+  struct iovec iov_ {};
+  struct msghdr msg_ {};
 #endif
 };
 

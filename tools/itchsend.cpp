@@ -55,7 +55,7 @@ struct Packet {
 };
 
 std::uint64_t now_ns() {
-  struct timespec ts{};
+  struct timespec ts {};
   ::clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000u +
          static_cast<std::uint64_t>(ts.tv_nsec);
@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
   }
 
   const int in = ::open(o.file.c_str(), O_RDONLY);
-  struct stat st{};
+  struct stat st {};
   if (in < 0 || ::fstat(in, &st) != 0) {
     std::perror(o.file.c_str());
     return 1;
@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
 
   std::FILE* out = nullptr;
   int fd = -1;
-  struct sockaddr_in to{};
+  struct sockaddr_in to {};
   if (!o.out.empty()) {
     out = std::fopen(o.out.c_str(), "wb");
     if (out == nullptr) {
@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
     fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     const int sndbuf = 8 << 20;
     ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
-    struct in_addr local{};
+    struct in_addr local {};
     if (!o.iface_ip.empty() &&
         (::inet_aton(o.iface_ip.c_str(), &local) == 0 ||
          ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &local, sizeof local) != 0)) {
@@ -270,8 +270,9 @@ int main(int argc, char** argv) {
           break;
         if (pending.due_ns - now > 2'000'000) {
           const std::uint64_t nap = pending.due_ns - now - 1'000'000;
-          const struct timespec ts{static_cast<time_t>(nap / 1'000'000'000u),
-                                   static_cast<long>(nap % 1'000'000'000u)};
+          const struct timespec ts {
+            static_cast<time_t>(nap / 1'000'000'000u), static_cast<long>(nap % 1'000'000'000u)
+          };
           ::nanosleep(&ts, nullptr);
         }
         while ((now = now_ns()) < pending.due_ns) {

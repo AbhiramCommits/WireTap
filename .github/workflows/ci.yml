@@ -111,11 +111,11 @@ jobs:
         run: pip install ruff
 
       - name: Lint
-        run: ruff check tools/
+        run: ruff check tools/ vm/
 
       - name: Compile check
         run: |
           python3 -m py_compile tools/feedgen.py tools/bookref.py \
             tools/retransmit_server.py tools/analytics.py \
-            tools/dashboard/backend.py
-          bash -n tools/check_nic_timestamping.sh scripts/demo.sh
+            tools/dashboard/backend.py vm/parse.py
+          bash -n tools/check_nic_timestamping.sh scripts/demo.sh scripts/soak.sh scripts/volume.sh vm/pack.sh vm/run.sh

@@ -106,7 +106,7 @@ bool run_http_server(std::uint16_t port, const MetricsSnapshot& metrics,
   }
   int yes = 1;
   ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-  struct sockaddr_in addr{};
+  struct sockaddr_in addr {};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_ANY);
   addr.sin_port = htons(port);
@@ -125,7 +125,7 @@ bool run_http_server(std::uint16_t port, const MetricsSnapshot& metrics,
   char req[4096];
   char body[8192];
   while (!stop.load(std::memory_order_relaxed)) {
-    struct pollfd pfd{};
+    struct pollfd pfd {};
     pfd.fd = listen_fd;
     pfd.events = POLLIN;
     const int prc = ::poll(&pfd, 1, 200);

@@ -184,7 +184,7 @@ std::uint32_t dump_histogram_buckets(struct ::hdr_histogram* h, HistogramBucket*
     return 0;
   // hdr_iter_init() uses the "all values" iteration: one step per occupied
   // bucket, with the count in iter.count and the value in iter.value.
-  struct hdr_iter iter{};
+  struct hdr_iter iter {};
   ::hdr_iter_init(&iter, h);
   std::uint32_t n = 0;
   while (n < max && ::hdr_iter_next(&iter)) {
