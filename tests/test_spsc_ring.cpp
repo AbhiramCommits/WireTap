@@ -139,3 +139,52 @@ TEST(SpscRing, SizeApproximatesOccupancy) {
   ring.try_pop(out);
   EXPECT_EQ(ring.size(), 1u);
 }
+
+TEST(SpscRing, InPlaceSlots) {
+  wiretap::SpscRing<int> ring(2);
+  EXPECT_EQ(ring.front(), nullptr);
+  *ring.reserve() = 1;
+  EXPECT_EQ(ring.front(), nullptr);  // not visible before commit()
+  ring.commit();
+  *ring.reserve() = 2;
+  ring.commit();
+  EXPECT_EQ(ring.reserve(), nullptr);  // full
+  EXPECT_EQ(ring.drops(), 1u);
+  ASSERT_NE(ring.front(), nullptr);
+  EXPECT_EQ(*ring.front(), 1);
+  EXPECT_EQ(ring.reserve(), nullptr);  // the slot is still being read
+  ring.release();
+  EXPECT_EQ(*ring.front(), 2);
+  EXPECT_NE(ring.reserve(), nullptr);
+}
+
+TEST(SpscRing, InPlaceTwoThreads) {
+  struct Item {
+    std::uint64_t a, b;
+  };
+  wiretap::SpscRing<Item> ring(64);
+  constexpr std::uint64_t kItems = 1000000;
+  std::thread producer([&] {
+    for (std::uint64_t i = 0; i < kItems;) {
+      if (Item* s = ring.reserve()) {
+        s->a = i;
+        s->b = ~i;
+        ring.commit();
+        ++i;
+      } else {
+        std::this_thread::yield();
+      }
+    }
+  });
+  for (std::uint64_t i = 0; i < kItems;) {
+    if (const Item* s = ring.front()) {
+      ASSERT_EQ(s->a, i);
+      ASSERT_EQ(s->b, ~i);
+      ring.release();
+      ++i;
+    } else {
+      std::this_thread::yield();
+    }
+  }
+  producer.join();
+}

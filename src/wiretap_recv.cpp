@@ -312,7 +312,6 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
                  std::uint64_t warmup_until_ticks, wiretap::MetricsSnapshot* metrics) {
   wiretap::set_current_thread_name("wiretap-dec");
   wiretap::TimeBase& tb = wiretap::TimeBase::instance();
-  wiretap::Datagram d;
   std::vector<wiretap::BookUpdate> updates;
   updates.reserve(256);  // no allocation on the decode path after warmup
 
@@ -467,22 +466,26 @@ void decode_loop(wiretap::SpscRing<wiretap::Datagram>& main_ring,
     forward_gap_events();
   };
 
+  // Decodes the oldest datagram in place, inside its ring slot.
+  auto drain_one = [&](wiretap::SpscRing<wiretap::Datagram>& ring, bool recovered) {
+    const wiretap::Datagram* dg = ring.front();
+    if (dg == nullptr)
+      return false;
+    process_datagram(*dg, recovered);
+    ring.release();
+    return true;
+  };
+
   for (;;) {
-    if (main_ring.try_pop(d)) {
-      process_datagram(d, /*recovered=*/false);
+    if (drain_one(main_ring, /*recovered=*/false) || drain_one(recovered_ring, /*recovered=*/true))
       continue;
-    }
-    if (recovered_ring.try_pop(d)) {
-      process_datagram(d, /*recovered=*/true);
-      continue;
-    }
     tracker.advance_time(tb.now_ticks());  // idle only: timeout skips
     drain_ready();
     forward_gap_events();
     if (!rx_running.load(std::memory_order_acquire) &&
         recovery_done.load(std::memory_order_acquire)) {
-      while (recovered_ring.try_pop(d))
-        process_datagram(d, true);
+      while (drain_one(recovered_ring, /*recovered=*/true)) {
+      }
       tracker.flush(tb.now_ticks());
       drain_ready();
       forward_gap_events();

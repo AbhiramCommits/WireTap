@@ -115,6 +115,19 @@ std::uint64_t kernel_timestamp_ns(struct msghdr& mh,
   return 0;
 }
 
+// Copies only the bytes received, straight into the ring slot. A full ring counts the drop.
+void push_datagram(SpscRing<Datagram>& ring, const void* bytes, std::size_t len,
+                   std::uint64_t recv_ticks, std::uint64_t hw_ticks) noexcept {
+  Datagram* d = ring.reserve();
+  if (d == nullptr)
+    return;
+  d->recv_ts_ticks = recv_ticks;
+  d->hw_ts_ticks = hw_ticks;
+  d->length = static_cast<std::uint32_t>(len);
+  std::memcpy(d->bytes.data(), bytes, len);
+  ring.commit();
+}
+
 }  // namespace
 
 const char* timestamp_mechanism_name(TimestampMechanism m) noexcept {
@@ -361,22 +374,17 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
       continue;
     }
     const bool have_kernel = kern_ns != 0;
-    Datagram d;
-    d.recv_ts_ticks = recv_ticks;
+    std::uint64_t hw_ticks = recv_ticks;
     if (have_kernel) {
       const std::uint64_t age = batch_realtime > kern_ns ? batch_realtime - kern_ns : 0;
       const std::uint64_t age_ticks = tb.ns_to_ticks(age);
-      d.hw_ts_ticks = batch_ticks > age_ticks ? batch_ticks - age_ticks : batch_ticks;
-    } else {
-      d.hw_ts_ticks = recv_ticks;
+      hw_ticks = batch_ticks > age_ticks ? batch_ticks - age_ticks : batch_ticks;
     }
-    d.length = static_cast<std::uint32_t>(len);
-    std::memcpy(d.bytes.data(), iovs_[i].iov_base, len);
     if (have_kernel && recorder != nullptr &&
         (warmup_until_ticks == 0 || recv_ticks >= warmup_until_ticks)) {
-      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, d.hw_ts_ticks));
+      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, hw_ticks));
     }
-    ring.try_push(d);
+    push_datagram(ring, iovs_[i].iov_base, len, recv_ticks, hw_ticks);
   }
   return true;
 #else
@@ -408,16 +416,12 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
     const std::uint64_t recv_ticks = tb.now_ticks();
     const std::uint64_t kern_ns = kernel_timestamp_ns(msg_, hw_stamped_, sw_stamped_);
     const bool have_kernel = kern_ns != 0;
-    Datagram d;
-    d.recv_ts_ticks = recv_ticks;
-    d.hw_ts_ticks = have_kernel ? tb.realtime_ns_to_ticks(kern_ns) : recv_ticks;
-    d.length = static_cast<std::uint32_t>(r);
-    std::memcpy(d.bytes.data(), buf, static_cast<std::size_t>(r));
+    const std::uint64_t hw_ticks = have_kernel ? tb.realtime_ns_to_ticks(kern_ns) : recv_ticks;
     if (have_kernel && recorder != nullptr &&
         (warmup_until_ticks == 0 || recv_ticks >= warmup_until_ticks)) {
-      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, d.hw_ts_ticks));
+      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, hw_ticks));
     }
-    ring.try_push(d);
+    push_datagram(ring, buf, static_cast<std::size_t>(r), recv_ticks, hw_ticks);
     any = true;
   }
   return any;
