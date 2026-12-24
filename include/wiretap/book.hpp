@@ -16,11 +16,12 @@ enum class Side : std::uint8_t {
 enum class Action : std::uint8_t {
   None = 0,
   Added,        // 'A' AddOrder, 'F' AddOrderMPID
-  Executed,     // 'E' OrderExecuted, 'P' TradeNonCross
+  Executed,     // 'E' OrderExecuted, 'C' the same at another price
   Canceled,     // 'X' OrderCancel
   Deleted,      // 'D' OrderDelete
   Replaced,     // 'U' OrderReplace
   SystemEvent,  // 'S' SystemEvent
+  Trade,        // 'P' TradeNonCross: not in the book
   kCount
 };
 
@@ -38,6 +39,8 @@ inline const char* action_name(Action a) noexcept {
       return "REPLACED";
     case Action::SystemEvent:
       return "SYSTEM_EVENT";
+    case Action::Trade:
+      return "TRADE";
     default:
       return "NONE";
   }
@@ -64,7 +67,7 @@ struct BookUpdate {
   std::uint64_t order_ref = 0;      // 'U': the NEW order reference
   std::uint64_t order_ref_old = 0;  // 'U': the ORIGINAL order reference
   Action action = Action::None;
-  std::uint64_t exchange_ts_ns = 0;  // only SystemEvent carries a timestamp in this subset
+  std::uint64_t exchange_ts_ns = 0;  // nanoseconds since midnight, exchange time
   std::uint64_t recv_ts_ns = 0;      // set by the decoder from its configured clock
 };
 

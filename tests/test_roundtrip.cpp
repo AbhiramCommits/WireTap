@@ -89,8 +89,10 @@ wt::Action action_for(char type) {
     case 'F':
       return wt::Action::Added;
     case 'E':
-    case 'P':
+    case 'C':
       return wt::Action::Executed;
+    case 'P':
+      return wt::Action::Trade;
     case 'X':
       return wt::Action::Canceled;
     case 'D':

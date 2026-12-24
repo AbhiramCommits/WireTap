@@ -132,25 +132,6 @@ void civil_date(std::uint64_t epoch_ns, char date[11], int& hour) {
 
 }  // namespace
 
-std::uint32_t dump_histogram_buckets(struct ::hdr_histogram* h, HistogramBucket* out,
-                                     std::uint32_t max) {
-  if (h == nullptr || out == nullptr || max == 0)
-    return 0;
-  // hdr_iter_init() uses the "all values" iteration: one step per occupied
-  // bucket, with the count in iter.count and the value in iter.value.
-  struct hdr_iter iter {};
-  ::hdr_iter_init(&iter, h);
-  std::uint32_t n = 0;
-  while (n < max && ::hdr_iter_next(&iter)) {
-    if (iter.count <= 0)
-      continue;
-    out[n].value = static_cast<std::uint64_t>(iter.value);
-    out[n].count = static_cast<std::uint64_t>(iter.count);
-    ++n;
-  }
-  return n;
-}
-
 // One open Parquet file per (date, symbol, hour) partition.
 struct ArchiveWriter::ParquetWriter {
   std::unique_ptr<parquet::arrow::FileWriter> writer;
@@ -159,6 +140,13 @@ struct ArchiveWriter::ParquetWriter {
 
 ArchiveWriter::ArchiveWriter(std::string archive_dir, std::string dash_socket_path)
     : archive_dir_(std::move(archive_dir)), dash_socket_path_(std::move(dash_socket_path)) {
+  // Unique run id so a restarted handler never truncates a previous run's
+  // files (FileOutputStream::Open truncates; filenames must be unique).
+  struct timespec ts {};
+  ::clock_gettime(CLOCK_REALTIME, &ts);
+  run_id_ = std::to_string(static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
+                           static_cast<std::uint64_t>(ts.tv_nsec)) +
+            "-" + std::to_string(static_cast<unsigned long>(::getpid()));
   pending_updates_.reserve(kMaxPendingUpdates);
   pending_stats_rows_.reserve(kStatsFlushRows + 1);
   pending_depth_rows_.reserve(1024);
@@ -198,6 +186,14 @@ void ArchiveWriter::close_all_writers() {
     if (pw->writer != nullptr) {
       (void)pw->writer->Close();
     }
+    // Atomic visibility: the file only becomes a *.parquet once fully
+    // written and closed, so concurrent DuckDB readers never see partials.
+    std::error_code rec;
+    fs::rename(pw->path, pw->path.substr(0, pw->path.size() - 4), rec);
+    if (rec) {
+      ok_ = false;
+      error_ = "cannot finalize " + pw->path + ": " + rec.message();
+    }
   }
   writers_.clear();
 }
@@ -209,9 +205,27 @@ std::shared_ptr<ArchiveWriter::ParquetWriter> ArchiveWriter::writer_for(
   if (it != writers_.end())
     return it->second;
 
+  // Cap open writers: close + finalize the least-recently-used one (cold
+  // path; keeps file descriptors bounded over long runs).
+  if (writers_.size() >= 256) {
+    for (auto& kv : writers_) {
+      if (kv.first == partition_key)
+        continue;
+      if (kv.second->writer != nullptr)
+        (void)kv.second->writer->Close();
+      std::error_code rec;
+      fs::rename(kv.second->path, kv.second->path.substr(0, kv.second->path.size() - 4), rec);
+      writers_.erase(kv.first);
+      break;
+    }
+  }
+
   std::error_code ec;
   fs::create_directories(dir, ec);
-  std::string path = (dir / ("part-" + std::to_string(file_counter_++) + ".parquet")).string();
+  // Write to a .tmp name and rename once closed: readers (DuckDB globs
+  // *.parquet) can never observe a partially written file.
+  std::string path =
+      (dir / ("part-" + run_id_ + "-" + std::to_string(file_counter_++) + ".parquet.tmp")).string();
 
   std::shared_ptr<arrow::io::FileOutputStream> out;
   arrow::Result<std::shared_ptr<arrow::io::FileOutputStream>> res =
@@ -645,6 +659,7 @@ void ArchiveWriter::drain(SpscRing<BookUpdate>& updates, SpscRing<SecondStats>& 
                           SpscRing<GapEvent>& gaps) {
   BookUpdate u;
   while (updates.try_pop(u)) {
+    book_.describe(u);
     pending_updates_.push_back(u);
     book_.apply(u);
   }

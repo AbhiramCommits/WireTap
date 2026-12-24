@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "order_table.hpp"
 #include "wiretap/book.hpp"
 
 namespace wiretap {
@@ -30,12 +31,17 @@ struct DepthSnapshot {
 // referencing an unknown order (e.g. after a gap) are counted, not applied.
 class BookBuilder {
  public:
-  BookBuilder() {
-    symbols_.reserve(256);
-    orders_.reserve(8192);
+  // Memory for `expected_orders` open orders is allocated here. More still work, but growing the
+  // table stalls apply() (order_table_growths()).
+  explicit BookBuilder(std::size_t expected_orders = 8192) : orders_(expected_orders) {
+    symbols_.reserve(16384);
   }
 
   void apply(const BookUpdate& u);
+
+  // Fills in the symbol and side of an execution, cancel, delete or replace, whose messages carry
+  // only an order reference. Call it before apply(). Leaves `u` alone if the order is unknown.
+  void describe(BookUpdate& u) noexcept;
 
   // Top-`depth` snapshot of `symbol`'s book. Returns false if the symbol has
   // never been seen; otherwise fills `out` (always clears it first).
@@ -47,6 +53,7 @@ class BookBuilder {
   std::uint64_t symbol_count() const noexcept {
     return symbol_count_.load(std::memory_order_relaxed);
   }
+  std::uint64_t order_table_growths() const noexcept { return orders_.growths(); }
   std::uint64_t applied_updates() const noexcept {
     return applied_.load(std::memory_order_relaxed);
   }
@@ -62,10 +69,10 @@ class BookBuilder {
   };
 
   struct OrderRecord {
-    std::uint64_t symbol_key;
-    Side side;
+    SymbolBook* book;  // stable: symbols_ never moves its values
     std::uint32_t price_ticks;
     std::uint32_t qty;
+    Side side;
   };
 
   static std::uint64_t symbol_key(const char symbol[8]) noexcept {
@@ -79,7 +86,7 @@ class BookBuilder {
   static void remove_level(SymbolBook& sb, Side side, std::uint32_t price, std::uint64_t qty);
 
   std::unordered_map<std::uint64_t, SymbolBook> symbols_;
-  std::unordered_map<std::uint64_t, OrderRecord> orders_;
+  OrderTable<OrderRecord> orders_;
   std::atomic<std::uint64_t> order_count_{0};
   std::atomic<std::uint64_t> symbol_count_{0};
   std::atomic<std::uint64_t> applied_{0};

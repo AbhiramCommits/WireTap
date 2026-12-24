@@ -167,8 +167,8 @@ TEST(ArchiveWriter, WritesPartitionedZstdParquetArchive) {
   EXPECT_TRUE(found_stats);
   EXPECT_TRUE(found_depth);
   EXPECT_TRUE(found_gaps);
-  // 20 fixture symbols plus one empty-symbol partition (Delete/Replace/
-  // SystemEvent updates carry no symbol).
+  // 20 fixture symbols plus one empty-symbol partition for the system events. The archive takes the
+  // symbol of executions, cancels, deletes and replaces from the order they refer to.
   EXPECT_EQ(symbols.size(), 21u);
   std::size_t sy_my = 0;
   for (const auto& sym : symbols) {
@@ -198,6 +198,8 @@ TEST(ArchiveWriter, WritesPartitionedZstdParquetArchive) {
     }
     std::shared_ptr<arrow::Table> table;
     expect_status(reader->ReadTable(&table));
+    if (f.string().find("symbol=/") != std::string::npos)
+      EXPECT_EQ(table->num_rows(), 2) << "only the two system events have no symbol";
     book_rows += static_cast<std::uint64_t>(table->num_rows());
     const auto action_col = table->GetColumnByName("action");
     ASSERT_NE(action_col, nullptr);

@@ -1,8 +1,8 @@
 // wiretap/spsc_ring.hpp - lock-free single-producer/single-consumer ring.
 //
-// Contract: EXACTLY one producer thread may call try_push(); EXACTLY one
-// consumer thread may call try_pop(). Calling either from multiple threads is
-// undefined behavior. This is the standard discipline for hot-path queues.
+// Contract: EXACTLY one producer thread may call try_push(), reserve() and commit(); EXACTLY one
+// consumer thread may call try_pop(), front() and release(). Calling either from multiple threads
+// is undefined behavior. This is the standard discipline for hot-path queues.
 //
 // Design notes:
 //  - Power-of-two capacity (requested capacity is rounded up); slots are
@@ -74,31 +74,55 @@ class SpscRing {
   SpscRing(const SpscRing&) = delete;
   SpscRing& operator=(const SpscRing&) = delete;
 
-  // Producer side. Returns false (and counts a drop) if the ring is full.
-  bool try_push(const T& item) noexcept {
+  // Producer side, in place: the next free slot to fill, or nullptr (and a counted drop) if the
+  // ring is full. The slot still holds old data. commit() hands it to the consumer.
+  T* reserve() noexcept {
     const std::size_t h = head_.head.load(std::memory_order_relaxed);
     if (h - head_.tail_cache == capacity_) {
       head_.tail_cache = tail_.tail.load(std::memory_order_acquire);
       if (h - head_.tail_cache == capacity_) {
         drops_.fetch_add(1, std::memory_order_relaxed);
-        return false;
+        return nullptr;
       }
     }
-    slots_[h & mask_] = item;
-    head_.head.store(h + 1, std::memory_order_release);
+    return &slots_[h & mask_];
+  }
+  void commit() noexcept {
+    head_.head.store(head_.head.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+  }
+
+  // Producer side, by copy. Returns false (and counts a drop) if the ring is full.
+  bool try_push(const T& item) noexcept {
+    T* slot = reserve();
+    if (slot == nullptr)
+      return false;
+    *slot = item;
+    commit();
     return true;
   }
 
-  // Consumer side. Returns false if the ring is empty.
-  bool try_pop(T& out) noexcept {
+  // Consumer side, in place: the oldest item, or nullptr if the ring is empty. It stays valid until
+  // release() gives the slot back to the producer.
+  const T* front() noexcept {
     const std::size_t t = tail_.tail.load(std::memory_order_relaxed);
     if (t == tail_.head_cache) {
       tail_.head_cache = head_.head.load(std::memory_order_acquire);
       if (t == tail_.head_cache)
-        return false;
+        return nullptr;
     }
-    out = slots_[t & mask_];
-    tail_.tail.store(t + 1, std::memory_order_release);
+    return &slots_[t & mask_];
+  }
+  void release() noexcept {
+    tail_.tail.store(tail_.tail.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+  }
+
+  // Consumer side, by copy. Returns false if the ring is empty.
+  bool try_pop(T& out) noexcept {
+    const T* slot = front();
+    if (slot == nullptr)
+      return false;
+    out = *slot;
+    release();
     return true;
   }
 

@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic NASDAQ TotalView-ITCH 5.0 (subset) feed generator.
+"""Deterministic synthetic NASDAQ TotalView-ITCH 5.0 feed generator.
 
-Wire format (MoldUDP64-style framing):
-  packet header: session[10] | sequence_number u64 BE | message_count u16 BE
-  then message_count messages, each: length u16 BE | payload
-
-Supported message types (field layout matches ITCH 5.0):
-  A  AddOrder        ref u64 | side c | shares u32 | stock 8s | price u32        (26)
-  F  AddOrderMPID    ref u64 | side c | shares u32 | stock 8s | price u32 | mpid 4s (30)
-  E  OrderExecuted   ref u64 | shares u32 | match u64                            (21)
-  X  OrderCancel     ref u64 | shares u32                                       (13)
-  D  OrderDelete     ref u64                                                    (9)
-  U  OrderReplace    old u64 | new u64 | shares u32 | price u32                  (25)
-  P  TradeNonCross   ref u64 | side c | shares u32 | stock 8s | price u32 | match u64 (34)
-  S  SystemEvent     timestamp u48 BE (ns since midnight) | event code c        (8)
+Packets are framed as docs/wire-format.md describes. Every message starts with the same 11 bytes:
+type c | stock locate u16 | tracking number u16 | timestamp u48 (ns since midnight), then:
+  A  AddOrder           ref u64 | side c | shares u32 | stock 8s | price u32            (36)
+  F  AddOrderMPID       the same | mpid 4s                                              (40)
+  E  OrderExecuted      ref u64 | shares u32 | match u64                                (31)
+  C  ExecutedWithPrice  the same | printable c | price u32                              (36)
+  X  OrderCancel        ref u64 | shares u32                                            (23)
+  D  OrderDelete        ref u64                                                         (19)
+  U  OrderReplace       old u64 | new u64 | shares u32 | price u32                      (35)
+  P  TradeNonCross      ref u64 (0) | side c | shares u32 | stock 8s | price u32 | match u64 (44)
+  S  SystemEvent        event code c                                                    (12)
 
 Prices are 4-byte unsigned with 4 implied decimal places (ticks).
 Output is fully deterministic for a given --seed. --drop-rate omits whole
@@ -42,27 +40,29 @@ SEQ_LEN = 8
 COUNT_LEN = 2
 HEADER_LEN = SESSION_LEN + SEQ_LEN + COUNT_LEN  # 20
 LEN_FIELD = 2
-MAX_MSG_LEN = 34
+MAX_MSG_LEN = 44
+MAX_PACKET = 1472           # UDP payload that fits a 1,500-byte Ethernet frame
 
 DEFAULT_GROUP = "239.1.1.1"
 DEFAULT_PORT = 31337
 DEFAULT_TTL = 1
-DEFAULT_MPP = 128          # messages per packet
+DEFAULT_MPP = 32           # at most this many messages per packet
 DEFAULT_SEED = 42
 FLUSH_BYTES = 1 << 20      # file sink flush threshold
-NS_PER_DAY = 24 * 60 * 60 * 1_000_000_000
+OPEN_NS = 34_200 * 1_000_000_000  # 9:30; messages are 1 us apart
 
 _HEADER = struct.Struct(">10sQH")
-_MSG = {
-    "A": struct.Struct(">cQcI8sI"),    # AddOrder
-    "F": struct.Struct(">cQcI8sI4s"),  # AddOrderMPID
-    "E": struct.Struct(">cQIQ"),       # OrderExecuted
-    "X": struct.Struct(">cQI"),        # OrderCancel
-    "D": struct.Struct(">cQ"),         # OrderDelete
-    "U": struct.Struct(">cQQII"),      # OrderReplace
-    "P": struct.Struct(">cQcI8sIQ"),   # TradeNonCross
-    "S": struct.Struct(">c6sc"),       # SystemEvent
-}
+_MSG = {t: struct.Struct(">cHH6s" + rest) for t, rest in {
+    "A": "QcI8sI",      # AddOrder
+    "F": "QcI8sI4s",    # AddOrderMPID
+    "E": "QIQ",         # OrderExecuted
+    "C": "QIQcI",       # ExecutedWithPrice
+    "X": "QI",          # OrderCancel
+    "D": "Q",           # OrderDelete
+    "U": "QQII",        # OrderReplace
+    "P": "QcI8sIQ",     # TradeNonCross
+    "S": "c",           # SystemEvent
+}.items()}
 # Length-prefixed variants: pack_into writes "length u16 BE | payload" in one
 # C-level call, which keeps message throughput up.
 _FULL = {t: struct.Struct(">H" + st.format[1:]) for t, st in _MSG.items()}
@@ -83,12 +83,16 @@ class Order:
 class Feed:
     """Seeded synthetic order-lifecycle generator."""
 
-    def __init__(self, seed, symbols, drop_rate, mpp):
+    def __init__(self, seed, symbols, drop_rate, mpp, max_packet=MAX_PACKET):
         self.rng = random.Random(seed)
         self.symbols = symbols
         self.nsym = len(symbols)
+        self.locate = {s: i + 1 for i, s in enumerate(symbols)}
+        # Each symbol has a fixed middle price between $10.00 and $105.00, in units of $0.0001.
+        self.mid = {s: 100_000 + 50_000 * (i % 20) for i, s in enumerate(symbols)}
         self.drop_rate = drop_rate
         self.mpp = mpp
+        self.max_packet = max_packet
         self.seq = 1
         self.next_ref = 1
         self.next_match = 1
@@ -98,6 +102,11 @@ class Feed:
         # Rebind hot RNG helpers as locals (getrandbits avoids randint's
         # Python-level range machinery).
         self._bits = self.rng.getrandbits
+
+    def _price(self, symbol, side, r):
+        """Bids lie 1 to 50 cents below the middle and asks above, so the book never crosses."""
+        offset = 100 * (1 + r % 50)
+        return self.mid[symbol] + (offset if side == "S" else -offset)
 
     # -- order book state ---------------------------------------------------
 
@@ -119,11 +128,17 @@ class Feed:
     def tick(self, i, total):
         """Generate one message.
 
-        Returns (type, manifest_row, args) where `args` are the arguments for
-        the length-prefixed struct pack (length, type, fields...) and
-        manifest_row holds (symbol, side, price_ticks, qty, order_ref,
+        Returns (type, manifest_row, args): `args` are the arguments for the length-prefixed
+        struct pack, manifest_row holds (symbol, side, price_ticks, qty, order_ref,
         order_ref_old, action, exchange_ts_ns).
         """
+        ts = OPEN_NS + i * 1_000
+
+        def message(typ, symbol, row, *fields):
+            head = (_MSG[typ].size, typ.encode(), self.locate.get(symbol, 0), 0,
+                    ts.to_bytes(6, "big"))
+            return typ, row + (ts,), head + fields
+
         bits = self._bits
         orders = self.orders
         open_ = self.open
@@ -132,10 +147,7 @@ class Feed:
 
         if i == 0 or (total > 1 and i == total - 1):
             code = b"O" if i == 0 else b"E"  # start / end of messages
-            ts = ((i + 1) * 123_456_789) % NS_PER_DAY
-            ts6 = struct.pack(">Q", ts)[2:]
-            return ("S", ("", "-", 0, 0, 0, 0, "SYSTEM_EVENT", ts),
-                    (8, b"S", ts6, code))
+            return message("S", "", ("", "-", 0, 0, 0, 0, "SYSTEM_EVENT"), code)
 
         if not open_:
             typ = "A" if bits(8) < 230 else "F"  # p(A) = 0.9
@@ -145,8 +157,10 @@ class Feed:
                 typ = "A"
             elif r < 60:
                 typ = "F"
-            elif r < 75:
+            elif r < 73:
                 typ = "E"
+            elif r < 75:
+                typ = "C"
             elif r < 85:
                 typ = "X"
             elif r < 90:
@@ -159,59 +173,51 @@ class Feed:
         if typ == "A" or typ == "F":
             symbol = self.symbols[bits(32) % self.nsym]
             side = "B" if bits(1) else "S"
-            price = 10_000 + bits(32) % 990_001
+            price = self._price(symbol, side, bits(32))
             qty = 1 + bits(32) % 5_000
             ref = self.next_ref
             self.next_ref = ref + 1
             add(Order(ref, symbol, side, qty, price))
-            if typ == "A":
-                return ("A", (symbol, side, price, qty, ref, 0, "ADDED", 0),
-                        (26, b"A", ref, _SIDE[side], qty, symbol.encode(), price))
-            return ("F", (symbol, side, price, qty, ref, 0, "ADDED", 0),
-                    (30, b"F", ref, _SIDE[side], qty, symbol.encode(), price,
-                     b"WIRE"))
-        if typ == "E":
-            order = orders[open_[bits(32) % len(open_)]]
+            row = (symbol, side, price, qty, ref, 0, "ADDED")
+            fields = (ref, _SIDE[side], qty, symbol.encode().ljust(8), price)
+            if typ == "F":
+                fields += (b"WIRE",)
+            return message(typ, symbol, row, *fields)
+        order = orders[open_[bits(32) % len(open_)]]
+        if typ in "ECX":
             qty = 1 + bits(32) % order.qty
+            order.qty -= qty
+            if order.qty == 0:
+                remove(order)
+            if typ == "X":
+                return message("X", order.symbol, ("", "-", 0, qty, order.ref, 0, "CANCELED"),
+                               order.ref, qty)
             match = self.next_match
             self.next_match = match + 1
-            order.qty -= qty
-            if order.qty == 0:
-                remove(order)
-            return ("E", ("", "-", 0, qty, order.ref, 0, "EXECUTED", 0),
-                    (21, b"E", order.ref, qty, match))
-        if typ == "X":
-            order = orders[open_[bits(32) % len(open_)]]
-            qty = 1 + bits(32) % order.qty
-            order.qty -= qty
-            if order.qty == 0:
-                remove(order)
-            return ("X", ("", "-", 0, qty, order.ref, 0, "CANCELED", 0),
-                    (13, b"X", order.ref, qty))
+            fields = (order.ref, qty, match)
+            if typ == "C":
+                fields += (b"Y", max(1, order.price - 100))
+            return message(typ, order.symbol, ("", "-", 0, qty, order.ref, 0, "EXECUTED"), *fields)
         if typ == "D":
-            order = orders[open_[bits(32) % len(open_)]]
             remove(order)
-            return ("D", ("", "-", 0, 0, order.ref, 0, "DELETED", 0),
-                    (9, b"D", order.ref))
+            return message("D", order.symbol, ("", "-", 0, 0, order.ref, 0, "DELETED"), order.ref)
         if typ == "U":
-            order = orders[open_[bits(32) % len(open_)]]
-            new_price = max(1_000, order.price + (bits(32) % 4_001) - 2_000)
+            new_price = self._price(order.symbol, order.side, bits(32))
             new_qty = 1 + bits(32) % 5_000
             new_ref = self.next_ref
             self.next_ref = new_ref + 1
             remove(order)
             add(Order(new_ref, order.symbol, order.side, new_qty, new_price))
-            return ("U", ("", "-", new_price, new_qty, new_ref, order.ref, "REPLACED", 0),
-                    (25, b"U", order.ref, new_ref, new_qty, new_price))
-        # typ == "P": full non-displayed execution
-        order = orders[open_[bits(32) % len(open_)]]
+            return message("U", order.symbol,
+                           ("", "-", new_price, new_qty, new_ref, order.ref, "REPLACED"),
+                           order.ref, new_ref, new_qty, new_price)
+        # typ == "P": a trade against a hidden order, which was never in the book
         match = self.next_match
         self.next_match = match + 1
-        remove(order)
-        return ("P", (order.symbol, order.side, order.price, order.qty,
-                      order.ref, 0, "EXECUTED", 0),
-                (34, b"P", order.ref, _SIDE[order.side], order.qty,
-                 order.symbol.encode(), order.price, match))
+        qty = 1 + bits(32) % 5_000
+        return message("P", order.symbol,
+                       (order.symbol, order.side, order.price, qty, 0, 0, "TRADE"),
+                       0, _SIDE[order.side], qty, order.symbol.encode().ljust(8), order.price, match)
 
     # -- packet assembly / emission -----------------------------------------
 
@@ -257,7 +263,12 @@ class Feed:
             if interval > 0:
                 next_due += interval
                 now = time.perf_counter()
-                if now < next_due:
+                if now > next_due + interval:
+                    # Fell behind (sleep overshoot): drop the deficit instead
+                    # of blasting packets back-to-back, which overflows small
+                    # kernel socket buffers on the receiver.
+                    next_due = now + interval
+                elif now < next_due:
                     time.sleep(next_due - now)
 
         for i in range(total):
@@ -267,7 +278,7 @@ class Feed:
             count += 1
             if manifest is not None:
                 pending.append((typ, row))
-            if count == self.mpp:
+            if count == self.mpp or off + LEN_FIELD + MAX_MSG_LEN > self.max_packet:
                 finish()
         if count:
             finish()
@@ -351,7 +362,7 @@ def parse_args(argv=None):
                    help="probability a whole packet is dropped; sequence "
                         "numbers still advance (default: %(default)s)")
     p.add_argument("--mpp", type=int, default=DEFAULT_MPP,
-                   help="messages per packet (default: %(default)s)")
+                   help="most messages per packet (default: %(default)s)")
     p.add_argument("--mode", choices=("file", "udp"), default="file",
                    help="output mode (default: %(default)s)")
     p.add_argument("--out", default="capture.bin",

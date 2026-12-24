@@ -2,6 +2,7 @@ build/
 build-*/
 *.bin
 !tests/data/*.bin
+!tests/fuzz/corpus/*.bin
 __pycache__/
 .cache/
 compile_commands.json
@@ -17,3 +18,8 @@ tools/dashboard/frontend/dist/
 wiretap-latency.json
 bench/results/
 gmon.out
+
+# market data and guest images
+/data/
+/.vm/
+.DS_Store

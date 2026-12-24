@@ -12,8 +12,8 @@
 //                             GapRequest so a recovery path can fetch the
 //                             missing range
 // advance_time() skips ranges that stay missing past the timeout
-// (permanently lost); flush() closes everything out once producers are gone.
-// A gap "heals" when the expected pointer catches up without any loss; the
+// (permanently lost), and so does a full reorder window; flush() closes everything out once
+// producers are gone. A gap "heals" when the expected pointer catches up without any loss; the
 // time-to-heal is recorded in its own histogram.
 
 #pragma once
@@ -93,12 +93,18 @@ class GapTracker {
 
   std::uint64_t gaps_detected() const noexcept { return gaps_.load(std::memory_order_relaxed); }
   std::uint64_t gaps_healed() const noexcept { return healed_.load(std::memory_order_relaxed); }
+  std::uint64_t gaps_lost_episodes() const noexcept {
+    return lost_episodes_.load(std::memory_order_relaxed);
+  }
   std::uint64_t recovered_packets() const noexcept {
     return recovered_.load(std::memory_order_relaxed);
   }
   std::uint64_t permanently_lost() const noexcept { return lost_.load(std::memory_order_relaxed); }
   std::uint64_t duplicates() const noexcept { return dups_.load(std::memory_order_relaxed); }
-  std::uint64_t window_drops() const noexcept { return wdrops_.load(std::memory_order_relaxed); }
+  // Times the reorder window filled up and the oldest missing packets were given up.
+  std::uint64_t window_overflows() const noexcept {
+    return overflows_.load(std::memory_order_relaxed);
+  }
   std::uint64_t expected_sequence() const noexcept { return expected_; }
   bool gap_active() const noexcept { return gap_active_; }
   bool settled() const noexcept { return !gap_active_ && buffered_.empty() && ready_.empty(); }
@@ -116,6 +122,7 @@ class GapTracker {
   void write_heal_report(const std::string& dir, const std::string& prefix, FILE* out) const;
 
  private:
+  void skip_to_buffered(std::uint64_t now_ticks) noexcept;
   void pull_buffered() noexcept;
   void maybe_heal(std::uint64_t now_ticks) noexcept;
 
@@ -137,10 +144,11 @@ class GapTracker {
 
   std::atomic<std::uint64_t> gaps_{0};
   std::atomic<std::uint64_t> healed_{0};
+  std::atomic<std::uint64_t> lost_episodes_{0};
   std::atomic<std::uint64_t> recovered_{0};
   std::atomic<std::uint64_t> lost_{0};
   std::atomic<std::uint64_t> dups_{0};
-  std::atomic<std::uint64_t> wdrops_{0};
+  std::atomic<std::uint64_t> overflows_{0};
 };
 
 }  // namespace wiretap

@@ -5,24 +5,26 @@
 namespace wt = wiretap::itch;
 
 TEST(ItchSizes, MatchTotalView5_0Spec) {
-  EXPECT_EQ(sizeof(wt::AddOrder), 26u);
-  EXPECT_EQ(sizeof(wt::AddOrderMpid), 30u);
-  EXPECT_EQ(sizeof(wt::OrderExecuted), 21u);
-  EXPECT_EQ(sizeof(wt::OrderCancel), 13u);
-  EXPECT_EQ(sizeof(wt::OrderDelete), 9u);
-  EXPECT_EQ(sizeof(wt::OrderReplace), 25u);
-  EXPECT_EQ(sizeof(wt::TradeNonCross), 34u);
-  EXPECT_EQ(sizeof(wt::SystemEvent), 8u);
+  EXPECT_EQ(sizeof(wt::AddOrder), 36u);
+  EXPECT_EQ(sizeof(wt::AddOrderMpid), 40u);
+  EXPECT_EQ(sizeof(wt::OrderExecuted), 31u);
+  EXPECT_EQ(sizeof(wt::ExecutedWithPrice), 36u);
+  EXPECT_EQ(sizeof(wt::OrderCancel), 23u);
+  EXPECT_EQ(sizeof(wt::OrderDelete), 19u);
+  EXPECT_EQ(sizeof(wt::OrderReplace), 35u);
+  EXPECT_EQ(sizeof(wt::TradeNonCross), 44u);
+  EXPECT_EQ(sizeof(wt::SystemEvent), 12u);
   EXPECT_EQ(wt::kPacketHeaderSize, 20u);
   EXPECT_EQ(wt::kMessageLengthSize, 2u);
   EXPECT_EQ(wt::kSessionLength, 10u);
-  EXPECT_EQ(wt::kMaxMessageSize, 34u);
+  EXPECT_EQ(wt::kMaxMessageSize, 44u);
 }
 
 TEST(ItchMessageSize, KnownTypes) {
   EXPECT_EQ(wt::message_size('A'), wt::kAddOrderSize);
   EXPECT_EQ(wt::message_size('F'), wt::kAddOrderMpidSize);
   EXPECT_EQ(wt::message_size('E'), wt::kOrderExecutedSize);
+  EXPECT_EQ(wt::message_size('C'), wt::kExecutedWithPriceSize);
   EXPECT_EQ(wt::message_size('X'), wt::kOrderCancelSize);
   EXPECT_EQ(wt::message_size('D'), wt::kOrderDeleteSize);
   EXPECT_EQ(wt::message_size('U'), wt::kOrderReplaceSize);
@@ -62,21 +64,21 @@ TEST(ItchBeDecoders, AllOnes) {
 }
 
 TEST(ItchLoadUnaligned, MisalignedStructCopy) {
-  alignas(16) std::uint8_t buf[16 + 26] = {};
+  alignas(16) std::uint8_t buf[16 + 36] = {};
   std::uint8_t* p = buf + 1;  // deliberately misaligned
   p[0] = 'A';
   for (int i = 0; i < 8; ++i)
-    p[1 + i] = 0x11;
-  p[9] = 'S';
-  p[10] = 0x00;
-  p[11] = 0x00;
-  p[12] = 0x01;
-  p[13] = 0xF4;  // 500 shares
-  std::memcpy(p + 14, "AAPL    ", 8);
-  p[22] = 0x00;
-  p[23] = 0x12;
-  p[24] = 0xD6;
-  p[25] = 0x87;  // 1234567 ticks = $123.4567
+    p[11 + i] = 0x11;
+  p[19] = 'S';
+  p[20] = 0x00;
+  p[21] = 0x00;
+  p[22] = 0x01;
+  p[23] = 0xF4;  // 500 shares
+  std::memcpy(p + 24, "AAPL    ", 8);
+  p[32] = 0x00;
+  p[33] = 0x12;
+  p[34] = 0xD6;
+  p[35] = 0x87;  // 1234567 ticks = $123.4567
 
   const auto m = wt::load_unaligned<wt::AddOrder>(p);
   EXPECT_EQ(m.type, 'A');

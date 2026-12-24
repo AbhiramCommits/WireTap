@@ -1,12 +1,15 @@
-// wiretap-dump: decode a .bin capture file and print summary statistics.
+// wiretap-dump: decode a capture file, build the order books and print summary statistics.
 
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <set>
+#include <string>
 #include <vector>
 
+#include "book_builder.hpp"
 #include "decoder.hpp"
 
 int main(int argc, char** argv) {
@@ -24,6 +27,9 @@ int main(int argc, char** argv) {
                                  std::istreambuf_iterator<char>());
 
   wiretap::Decoder decoder;
+  wiretap::BookBuilder book;
+  std::set<std::string> symbols;
+  std::vector<wiretap::BookUpdate> upd;
   std::size_t off = 0;
   std::size_t packets = 0;
   std::size_t updates = 0;
@@ -38,7 +44,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "wiretap-dump: malformed packet at offset %zu\n", off);
       return 1;
     }
-    std::vector<wiretap::BookUpdate> upd;
+    upd.clear();
     const auto r = decoder.decode_packet(data.data() + off, plen, upd);
     if (r.error != wiretap::DecodeError::Ok) {
       std::fprintf(stderr, "wiretap-dump: decode error at offset %zu: %s\n", off,
@@ -52,8 +58,12 @@ int main(int argc, char** argv) {
       ++gaps;
     last_seq = r.sequence_number;
     updates += upd.size();
-    for (const auto& u : upd)
+    for (const auto& u : upd) {
       ++actions[static_cast<std::size_t>(u.action)];
+      book.apply(u);
+      if (u.action == wiretap::Action::Added)
+        symbols.emplace(u.symbol, 8);
+    }
     off += plen;
   }
 
@@ -65,5 +75,20 @@ int main(int argc, char** argv) {
     std::printf("  %-12s %llu\n", wiretap::action_name(static_cast<wiretap::Action>(i)),
                 static_cast<unsigned long long>(actions[i]));
   }
+
+  // In a correct book the best bid is below the best ask.
+  std::size_t two_sided = 0;
+  std::size_t crossed = 0;
+  wiretap::DepthSnapshot depth;
+  for (const auto& s : symbols) {
+    if (!book.snapshot(s.data(), 1, depth) || depth.bids.empty() || depth.asks.empty())
+      continue;
+    ++two_sided;
+    if (depth.bids[0].price_ticks >= depth.asks[0].price_ticks)
+      ++crossed;
+  }
+  std::printf("open orders:  %llu\n", static_cast<unsigned long long>(book.order_count()));
+  std::printf("unknown refs: %llu\n", static_cast<unsigned long long>(book.unknown_ref_events()));
+  std::printf("books:        %zu with both sides, %zu crossed\n", two_sided, crossed);
   return 0;
 }

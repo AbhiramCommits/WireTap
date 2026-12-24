@@ -76,7 +76,7 @@ def build(rows):
         if typ in ("A", "F"):
             orders[row["ref"]] = dict(row)
             level_add(row["symbol"], row["side"], row["price"], row["qty"])
-        elif typ in ("E", "X", "P"):
+        elif typ in ("E", "C", "X"):
             order = orders.get(row["ref"])
             if order is None:
                 unknown += 1
@@ -107,7 +107,7 @@ def build(rows):
             }
             level_add(order["symbol"], order["side"], row["price"],
                       row["qty"])
-        # typ == "S": system events carry no book state
+        # "S" and "P" do not change the book
 
     return orders, bids, asks, unknown
 

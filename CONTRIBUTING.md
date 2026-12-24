@@ -20,7 +20,7 @@ cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 clang-tidy -p build src/*.cpp
 
 # Python:
-ruff check tools/ bench/
+ruff check tools/ vm/
 python3 -m py_compile tools/feedgen.py tools/analytics.py tools/dashboard/backend.py
 ```
 
@@ -56,14 +56,12 @@ subsequence of the zero-drop run.
 ## Benchmarking
 
 ```sh
-./bench/run_bench.sh                  # default matrix (~20 min, 14 cells)
-./bench/run_bench.sh --full           # full 96-cell matrix (~4 h)
-python3 bench/analyze.py              # -> bench/REPORT.md + bench/plots.html
+docker build -t wiretap-vm vm
+vm/run.sh vm/rates.cells day.itch      # needs an Apple silicon Mac; day.itch: see README
+python3 vm/parse.py results/rates.json .vm/receive.log
 ```
 
-Every number in the docs must be reproducible: label it with the command that
-produced it and the hardware it ran on. Never hand-edit benchmark outputs into
-documentation without running the harness.
+Numbers in the docs come from files in `results/`, with the command that produced them.
 
 ## Writing code for the hot path
 
@@ -74,6 +72,5 @@ documentation without running the harness.
   merged only after join.
 - Malformed input returns an error enum; exceptions are for startup and
   shutdown paths only.
-- Timestamp reporting must stay honest: the shutdown report distinguishes
-  hardware / kernel-software / userspace stamps, and a tier can never be
-  reported as a better one than it is.
+- The shutdown report says whether timestamps came from the hardware, the kernel
+  or the program. Never report one as another.

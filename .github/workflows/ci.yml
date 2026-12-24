@@ -54,8 +54,26 @@ jobs:
       - name: "Test (TSan: SPSC ring must be race-free)"
         run: ctest --test-dir build-tsan --output-on-failure
 
-  format-tidy:
+  fuzz:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (libFuzzer, clang)
+        run: |
+          cmake -S . -B build-fuzz -DWIRETAP_BUILD_FUZZER=ON \
+            -DWIRETAP_BUILD_TESTS=OFF -DWIRETAP_BUILD_ARCHIVE=OFF \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+      - name: Build fuzzer
+        run: cmake --build build-fuzz -j2
+
+      - name: Fuzz (60 s)
+        run: ./build-fuzz/wiretap_fuzz tests/fuzz/corpus -max_total_time=60
+
+  format-tidy:
+    runs-on: ubuntu-24.04  # clang-format 18
     steps:
       - uses: actions/checkout@v4
 
@@ -93,11 +111,11 @@ jobs:
         run: pip install ruff
 
       - name: Lint
-        run: ruff check tools/
+        run: ruff check tools/ vm/
 
       - name: Compile check
         run: |
           python3 -m py_compile tools/feedgen.py tools/bookref.py \
             tools/retransmit_server.py tools/analytics.py \
-            tools/dashboard/backend.py
-          bash -n tools/check_nic_timestamping.sh scripts/demo.sh
+            tools/dashboard/backend.py vm/parse.py
+          bash -n tools/check_nic_timestamping.sh scripts/demo.sh scripts/soak.sh scripts/volume.sh vm/pack.sh vm/run.sh

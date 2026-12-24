@@ -77,8 +77,9 @@ PushResult GapTracker::push(std::uint64_t seq, std::uint64_t now_ticks, const st
   p.bytes.assign(bytes, bytes + len);
   buffered_.emplace(seq, std::move(p));
   if (buffered_.size() > window_) {
-    buffered_.erase(std::prev(buffered_.end()));  // evict the furthest-out
-    wdrops_.fetch_add(1, std::memory_order_relaxed);
+    // Too far ahead to keep waiting: give up on the oldest missing packets, not on the new ones.
+    overflows_.fetch_add(1, std::memory_order_relaxed);
+    skip_to_buffered(now_ticks);
   }
 
   res.disposition = PacketDisposition::Buffered;
@@ -113,7 +114,21 @@ void GapTracker::maybe_heal(std::uint64_t now_ticks) noexcept {
     healed_.fetch_add(1, std::memory_order_relaxed);
     const std::uint64_t heal_ns = TimeBase::instance().delta_ns(now_ticks, gap_detected_ticks_);
     ::hdr_record_value(heal_hist_, static_cast<std::int64_t>(heal_ns >= 1 ? heal_ns : 1));
+  } else {
+    lost_episodes_.fetch_add(1, std::memory_order_relaxed);
   }
+}
+
+// Skips to the next packet we have; everything before it is permanently lost.
+void GapTracker::skip_to_buffered(std::uint64_t now_ticks) noexcept {
+  const std::uint64_t next_known = buffered_.begin()->first;
+  if (next_known > expected_) {
+    gap_lost_ += next_known - expected_;
+    lost_.fetch_add(next_known - expected_, std::memory_order_relaxed);
+    expected_ = next_known;
+  }
+  pull_buffered();
+  maybe_heal(now_ticks);
 }
 
 void GapTracker::advance_time(std::uint64_t now_ticks) noexcept {
@@ -123,16 +138,7 @@ void GapTracker::advance_time(std::uint64_t now_ticks) noexcept {
     return;
 
   if (!buffered_.empty()) {
-    // Skip straight to the next packet we actually have; everything before it
-    // is permanently lost.
-    const std::uint64_t next_known = buffered_.begin()->first;
-    if (next_known > expected_) {
-      gap_lost_ += next_known - expected_;
-      lost_.fetch_add(next_known - expected_, std::memory_order_relaxed);
-      expected_ = next_known;
-    }
-    pull_buffered();
-    maybe_heal(now_ticks);
+    skip_to_buffered(now_ticks);
   } else {
     // Nothing buffered beyond the gap: give up on one seq and re-arm.
     ++expected_;
@@ -161,6 +167,9 @@ void GapTracker::flush(std::uint64_t now_ticks) {
     }
     events_.back().end = expected_ - 1;
     gap_active_ = false;  // never "healed": the stream ended first
+    if (gap_lost_ > 0) {
+      lost_episodes_.fetch_add(1, std::memory_order_relaxed);
+    }
     (void)now_ticks;
   }
   pull_buffered();

@@ -38,6 +38,13 @@ namespace wiretap {
 
 namespace {
 
+[[maybe_unused]] std::uint64_t realtime_ns_now() noexcept {
+  struct timespec ts {};
+  ::clock_gettime(CLOCK_REALTIME, &ts);
+  return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
+         static_cast<std::uint64_t>(ts.tv_nsec);
+}
+
 #if defined(__linux__)
 constexpr int kEpollTimeoutMs = 200;
 #endif
@@ -106,6 +113,19 @@ std::uint64_t kernel_timestamp_ns(struct msghdr& mh,
 #endif
   }
   return 0;
+}
+
+// Copies only the bytes received, straight into the ring slot. A full ring counts the drop.
+void push_datagram(SpscRing<Datagram>& ring, const void* bytes, std::size_t len,
+                   std::uint64_t recv_ticks, std::uint64_t hw_ticks) noexcept {
+  Datagram* d = ring.reserve();
+  if (d == nullptr)
+    return;
+  d->recv_ts_ticks = recv_ticks;
+  d->hw_ts_ticks = hw_ticks;
+  d->length = static_cast<std::uint32_t>(len);
+  std::memcpy(d->bytes.data(), bytes, len);
+  ring.commit();
 }
 
 }  // namespace
@@ -241,6 +261,15 @@ bool Receiver::open_socket(std::string& err) {
   if (cfg_.rcvbuf > 0) {
     ::setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &cfg_.rcvbuf, sizeof cfg_.rcvbuf);
   }
+#if defined(SO_BUSY_POLL)
+  if (cfg_.busy_poll_us > 0 && ::setsockopt(fd_, SOL_SOCKET, SO_BUSY_POLL, &cfg_.busy_poll_us,
+                                            sizeof cfg_.busy_poll_us) != 0) {
+    err = std::string("SO_BUSY_POLL: ") + std::strerror(errno);
+    ::close(fd_);
+    fd_ = -1;
+    return false;
+  }
+#endif
   socklen_t sz = sizeof granted_rcvbuf_;
   ::getsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &granted_rcvbuf_, &sz);
 
@@ -328,6 +357,10 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
     return false;
 
   packets_.fetch_add(static_cast<std::uint64_t>(n), std::memory_order_relaxed);
+  // Read both clocks together, once per batch. A kernel stamp (CLOCK_REALTIME) becomes ticks
+  // relative to this pair, so slow clock slews since calibration cannot skew the deltas.
+  const std::uint64_t batch_realtime = realtime_ns_now();
+  const std::uint64_t batch_ticks = tb.now_ticks();
   for (int i = 0; i < n; ++i) {
     const std::size_t len = msgs_[i].msg_len;
     bytes_.fetch_add(len, std::memory_order_relaxed);
@@ -341,16 +374,17 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
       continue;
     }
     const bool have_kernel = kern_ns != 0;
-    Datagram d;
-    d.recv_ts_ticks = recv_ticks;
-    d.hw_ts_ticks = have_kernel ? tb.realtime_ns_to_ticks(kern_ns) : recv_ticks;
-    d.length = static_cast<std::uint32_t>(len);
-    std::memcpy(d.bytes.data(), iovs_[i].iov_base, len);
+    std::uint64_t hw_ticks = recv_ticks;
+    if (have_kernel) {
+      const std::uint64_t age = batch_realtime > kern_ns ? batch_realtime - kern_ns : 0;
+      const std::uint64_t age_ticks = tb.ns_to_ticks(age);
+      hw_ticks = batch_ticks > age_ticks ? batch_ticks - age_ticks : batch_ticks;
+    }
     if (have_kernel && recorder != nullptr &&
         (warmup_until_ticks == 0 || recv_ticks >= warmup_until_ticks)) {
-      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, d.hw_ts_ticks));
+      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, hw_ticks));
     }
-    ring.try_push(d);
+    push_datagram(ring, iovs_[i].iov_base, len, recv_ticks, hw_ticks);
   }
   return true;
 #else
@@ -382,16 +416,12 @@ bool Receiver::drain_once(SpscRing<Datagram>& ring, LatencyRecorder* recorder,
     const std::uint64_t recv_ticks = tb.now_ticks();
     const std::uint64_t kern_ns = kernel_timestamp_ns(msg_, hw_stamped_, sw_stamped_);
     const bool have_kernel = kern_ns != 0;
-    Datagram d;
-    d.recv_ts_ticks = recv_ticks;
-    d.hw_ts_ticks = have_kernel ? tb.realtime_ns_to_ticks(kern_ns) : recv_ticks;
-    d.length = static_cast<std::uint32_t>(r);
-    std::memcpy(d.bytes.data(), buf, static_cast<std::size_t>(r));
+    const std::uint64_t hw_ticks = have_kernel ? tb.realtime_ns_to_ticks(kern_ns) : recv_ticks;
     if (have_kernel && recorder != nullptr &&
         (warmup_until_ticks == 0 || recv_ticks >= warmup_until_ticks)) {
-      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, d.hw_ts_ticks));
+      recorder->record(LatencyStage::WireToUserspace, tb.delta_ns(recv_ticks, hw_ticks));
     }
-    ring.try_push(d);
+    push_datagram(ring, buf, static_cast<std::size_t>(r), recv_ticks, hw_ticks);
     any = true;
   }
   return any;

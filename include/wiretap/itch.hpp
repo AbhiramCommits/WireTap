@@ -1,4 +1,5 @@
-// wiretap/itch.hpp - NASDAQ TotalView-ITCH 5.0 (subset) wire-format structs.
+// wiretap/itch.hpp - the NASDAQ TotalView-ITCH 5.0 messages that change an order book, plus trades
+// and system events. Layouts as in Nasdaq's specification; every other type is skipped by length.
 //
 // Multi-byte numeric fields are big-endian, exactly as on the wire. The
 // structs below are packed PODs describing the on-wire layout: copy them out
@@ -31,27 +32,29 @@ inline constexpr std::size_t kMessageLengthSize = 2;  // u16 BE prefix per messa
 // Message sizes (payload only; excludes the u16 length prefix)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::size_t kAddOrderSize = 26;       // 'A'
-inline constexpr std::size_t kAddOrderMpidSize = 30;   // 'F'
-inline constexpr std::size_t kOrderExecutedSize = 21;  // 'E'
-inline constexpr std::size_t kOrderCancelSize = 13;    // 'X'
-inline constexpr std::size_t kOrderDeleteSize = 9;     // 'D'
-inline constexpr std::size_t kOrderReplaceSize = 25;   // 'U'
-inline constexpr std::size_t kTradeNonCrossSize = 34;  // 'P'
-inline constexpr std::size_t kSystemEventSize = 8;     // 'S'
+inline constexpr std::size_t kAddOrderSize = 36;           // 'A'
+inline constexpr std::size_t kAddOrderMpidSize = 40;       // 'F'
+inline constexpr std::size_t kOrderExecutedSize = 31;      // 'E'
+inline constexpr std::size_t kExecutedWithPriceSize = 36;  // 'C'
+inline constexpr std::size_t kOrderCancelSize = 23;        // 'X'
+inline constexpr std::size_t kOrderDeleteSize = 19;        // 'D'
+inline constexpr std::size_t kOrderReplaceSize = 35;       // 'U'
+inline constexpr std::size_t kTradeNonCrossSize = 44;      // 'P'
+inline constexpr std::size_t kSystemEventSize = 12;        // 'S'
 
 inline constexpr std::size_t kMaxMessageSize = kTradeNonCrossSize;
 
 inline constexpr char kAddOrderType = 'A';
 inline constexpr char kAddOrderMpidType = 'F';
 inline constexpr char kOrderExecutedType = 'E';
+inline constexpr char kExecutedWithPriceType = 'C';
 inline constexpr char kOrderCancelType = 'X';
 inline constexpr char kOrderDeleteType = 'D';
 inline constexpr char kOrderReplaceType = 'U';
 inline constexpr char kTradeNonCrossType = 'P';
 inline constexpr char kSystemEventType = 'S';
 
-// Expected payload size for a known message type, or 0 if unknown.
+// Expected payload size for a decoded message type, or 0 for any other.
 inline constexpr std::size_t message_size(char type) noexcept {
   switch (type) {
     case kAddOrderType:
@@ -60,6 +63,8 @@ inline constexpr std::size_t message_size(char type) noexcept {
       return kAddOrderMpidSize;
     case kOrderExecutedType:
       return kOrderExecutedSize;
+    case kExecutedWithPriceType:
+      return kExecutedWithPriceSize;
     case kOrderCancelType:
       return kOrderCancelSize;
     case kOrderDeleteType:
@@ -126,13 +131,25 @@ inline T load_unaligned(const void* p) noexcept {
 
 #pragma pack(push, 1)
 
-struct AddOrder {     // 'A'
-  char type;          // 0:  'A'
-  char order_ref[8];  // 1:  u64 BE
-  char side;          // 9:  'B' | 'S'
-  char shares[4];     // 10: u32 BE
-  char stock[8];      // 14: alpha
-  char price[4];      // 22: u32 BE
+// Starts every message.
+struct Header {
+  char type;
+  char stock_locate[2];     // u16 BE: number of the stock for the day
+  char tracking_number[2];  // u16 BE
+  char timestamp[6];        // u48 BE: nanoseconds since midnight
+
+  std::uint64_t timestamp_ns() const noexcept {
+    return be48(reinterpret_cast<const std::uint8_t*>(timestamp));
+  }
+};
+static_assert(sizeof(Header) == 11, "Header must be 11 bytes");
+
+struct AddOrder : Header {  // 'A'
+  char order_ref[8];        // 11:  u64 BE
+  char side;                // 19:  'B' | 'S'
+  char shares[4];           // 20: u32 BE
+  char stock[8];            // 24: alpha
+  char price[4];            // 32: u32 BE
 
   std::uint64_t order_ref_number() const noexcept {
     return be64(reinterpret_cast<const std::uint8_t*>(order_ref));
@@ -144,16 +161,15 @@ struct AddOrder {     // 'A'
     return be32(reinterpret_cast<const std::uint8_t*>(price));
   }
 };
-static_assert(sizeof(AddOrder) == kAddOrderSize, "AddOrder must be 26 bytes");
+static_assert(sizeof(AddOrder) == kAddOrderSize, "AddOrder must be 36 bytes");
 
-struct AddOrderMpid {   // 'F'
-  char type;            // 0:  'F'
-  char order_ref[8];    // 1:  u64 BE
-  char side;            // 9:  'B' | 'S'
-  char shares[4];       // 10: u32 BE
-  char stock[8];        // 14: alpha
-  char price[4];        // 22: u32 BE
-  char attribution[4];  // 26: alpha MPID
+struct AddOrderMpid : Header {  // 'F'
+  char order_ref[8];            // 11:  u64 BE
+  char side;                    // 19:  'B' | 'S'
+  char shares[4];               // 20: u32 BE
+  char stock[8];                // 24: alpha
+  char price[4];                // 32: u32 BE
+  char attribution[4];          // 36: alpha MPID
 
   std::uint64_t order_ref_number() const noexcept {
     return be64(reinterpret_cast<const std::uint8_t*>(order_ref));
@@ -165,13 +181,12 @@ struct AddOrderMpid {   // 'F'
     return be32(reinterpret_cast<const std::uint8_t*>(price));
   }
 };
-static_assert(sizeof(AddOrderMpid) == kAddOrderMpidSize, "AddOrderMpid must be 30 bytes");
+static_assert(sizeof(AddOrderMpid) == kAddOrderMpidSize, "AddOrderMpid must be 40 bytes");
 
-struct OrderExecuted {   // 'E'
-  char type;             // 0:  'E'
-  char order_ref[8];     // 1:  u64 BE
-  char exec_shares[4];   // 9:  u32 BE
-  char match_number[8];  // 13: u64 BE
+struct OrderExecuted : Header {  // 'E'
+  char order_ref[8];             // 11:  u64 BE
+  char exec_shares[4];           // 19:  u32 BE
+  char match_number[8];          // 23: u64 BE
 
   std::uint64_t order_ref_number() const noexcept {
     return be64(reinterpret_cast<const std::uint8_t*>(order_ref));
@@ -183,12 +198,18 @@ struct OrderExecuted {   // 'E'
     return be64(reinterpret_cast<const std::uint8_t*>(match_number));
   }
 };
-static_assert(sizeof(OrderExecuted) == kOrderExecutedSize, "OrderExecuted must be 21 bytes");
+static_assert(sizeof(OrderExecuted) == kOrderExecutedSize, "OrderExecuted must be 31 bytes");
 
-struct OrderCancel {      // 'X'
-  char type;              // 0: 'X'
-  char order_ref[8];      // 1: u64 BE
-  char cancel_shares[4];  // 9: u32 BE
+// Executed at another price than the order's. For the book it is the same as 'E'.
+struct ExecutedWithPrice : OrderExecuted {  // 'C'
+  char printable;                           // 31: 'Y' | 'N'
+  char exec_price[4];                       // 32: u32 BE
+};
+static_assert(sizeof(ExecutedWithPrice) == kExecutedWithPriceSize, "must be 36 bytes");
+
+struct OrderCancel : Header {  // 'X'
+  char order_ref[8];           // 11: u64 BE
+  char cancel_shares[4];       // 19: u32 BE
 
   std::uint64_t order_ref_number() const noexcept {
     return be64(reinterpret_cast<const std::uint8_t*>(order_ref));
@@ -197,24 +218,22 @@ struct OrderCancel {      // 'X'
     return be32(reinterpret_cast<const std::uint8_t*>(cancel_shares));
   }
 };
-static_assert(sizeof(OrderCancel) == kOrderCancelSize, "OrderCancel must be 13 bytes");
+static_assert(sizeof(OrderCancel) == kOrderCancelSize, "OrderCancel must be 23 bytes");
 
-struct OrderDelete {  // 'D'
-  char type;          // 0: 'D'
-  char order_ref[8];  // 1: u64 BE
+struct OrderDelete : Header {  // 'D'
+  char order_ref[8];           // 11: u64 BE
 
   std::uint64_t order_ref_number() const noexcept {
     return be64(reinterpret_cast<const std::uint8_t*>(order_ref));
   }
 };
-static_assert(sizeof(OrderDelete) == kOrderDeleteSize, "OrderDelete must be 9 bytes");
+static_assert(sizeof(OrderDelete) == kOrderDeleteSize, "OrderDelete must be 19 bytes");
 
-struct OrderReplace {     // 'U'
-  char type;              // 0:  'U'
-  char old_order_ref[8];  // 1:  u64 BE
-  char new_order_ref[8];  // 9:  u64 BE
-  char shares[4];         // 17: u32 BE
-  char price[4];          // 21: u32 BE
+struct OrderReplace : Header {  // 'U'
+  char old_order_ref[8];        // 11:  u64 BE
+  char new_order_ref[8];        // 19:  u64 BE
+  char shares[4];               // 27: u32 BE
+  char price[4];                // 31: u32 BE
 
   std::uint64_t original_ref_number() const noexcept {
     return be64(reinterpret_cast<const std::uint8_t*>(old_order_ref));
@@ -229,16 +248,16 @@ struct OrderReplace {     // 'U'
     return be32(reinterpret_cast<const std::uint8_t*>(price));
   }
 };
-static_assert(sizeof(OrderReplace) == kOrderReplaceSize, "OrderReplace must be 25 bytes");
+static_assert(sizeof(OrderReplace) == kOrderReplaceSize, "OrderReplace must be 35 bytes");
 
-struct TradeNonCross {   // 'P'
-  char type;             // 0:  'P'
-  char order_ref[8];     // 1:  u64 BE
-  char side;             // 9:  'B' | 'S'
-  char shares[4];        // 10: u32 BE
-  char stock[8];         // 14: alpha
-  char price[4];         // 22: u32 BE
-  char match_number[8];  // 26: u64 BE
+// A trade against an order that was never displayed, so it does not change the book.
+struct TradeNonCross : Header {  // 'P'
+  char order_ref[8];             // 11:  u64 BE
+  char side;                     // 19:  'B' | 'S'
+  char shares[4];                // 20: u32 BE
+  char stock[8];                 // 24: alpha
+  char price[4];                 // 32: u32 BE
+  char match_number[8];          // 36: u64 BE
 
   std::uint64_t order_ref_number() const noexcept {
     return be64(reinterpret_cast<const std::uint8_t*>(order_ref));
@@ -253,19 +272,13 @@ struct TradeNonCross {   // 'P'
     return be64(reinterpret_cast<const std::uint8_t*>(match_number));
   }
 };
-static_assert(sizeof(TradeNonCross) == kTradeNonCrossSize, "TradeNonCross must be 34 bytes");
+static_assert(sizeof(TradeNonCross) == kTradeNonCrossSize, "TradeNonCross must be 44 bytes");
 
-struct SystemEvent {  // 'S'
-  char type;          // 0: 'S'
-  char timestamp[6];  // 1: u48 BE nanoseconds since midnight
-  char event_code;    // 7: 'O' start | 'S' start of system hours |
-                      //    'C' end of system hours | 'E' end of messages
-
-  std::uint64_t timestamp_ns() const noexcept {
-    return be48(reinterpret_cast<const std::uint8_t*>(timestamp));
-  }
+struct SystemEvent : Header {  // 'S'
+  char event_code;             // 11: 'O' start | 'S' start of system hours |
+                               //    'C' end of system hours | 'E' end of messages
 };
-static_assert(sizeof(SystemEvent) == kSystemEventSize, "SystemEvent must be 8 bytes");
+static_assert(sizeof(SystemEvent) == kSystemEventSize, "SystemEvent must be 12 bytes");
 
 #pragma pack(pop)
 

@@ -1,0 +1,709 @@
+{
+ "nic": "driver: virtio_net version: 1.0.0 firmware-version:  expansion-rom-version:  bus-info: 0000:00:01.0 supports-statistics: yes supports-test: no supports-eeprom-access: no supports-register-dump: no supports-priv-flags: no  | Time stamping parameters for eth0: Capabilities:  software-transmit  software-receive  software-system-clock PTP Hardware Clock: none Hardware Transmit Timestamp Modes: none Hardware Receive Filter Modes: none Ring parameters for eth0: Pre-set maximums: RX:   256 RX Mini:  n/a RX Jumbo:  n/a TX:   256 TX push buff len: n/a Current hardware settings: RX:   256 RX Mini:  n/a RX Jumbo:  n/a TX:   256 RX Buf Len:  n/a CQE Size:  n/a TX Push:  off RX Push:  off TX push buff len: n/a TCP data split:  n/a  | irq none",
+ "cells": {
+  "open": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 3.9",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 544296,
+   "packets": 448496,
+   "lost_packets": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    0,
+    0,
+    0
+   ],
+   "sender_max_late_us": 9149.5,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 15.5,
+    "wiretap-dec": 15.5
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 1.33,
+     "p99_ns": 13.34,
+     "p99_9_ns": 54.59,
+     "p99_99_ns": 144.77,
+     "max_ns": 512.77
+    },
+    "queue_delay": {
+     "p50_ns": 0.88,
+     "p99_ns": 4378.62,
+     "p99_9_ns": 36634.62,
+     "p99_99_ns": 39518.21,
+     "max_ns": 39813.12
+    },
+    "decode_time": {
+     "p50_ns": 0.04,
+     "p99_ns": 0.29,
+     "p99_9_ns": 0.42,
+     "p99_99_ns": 1.88,
+     "max_ns": 19.09
+    },
+    "book_time": {
+     "p50_ns": 1.04,
+     "p99_ns": 10.09,
+     "p99_9_ns": 16.88,
+     "p99_99_ns": 39.9,
+     "max_ns": 39780.35
+    },
+    "wire_to_book": {
+     "p50_ns": 3.79,
+     "p99_ns": 4431.87,
+     "p99_9_ns": 36634.62,
+     "p99_99_ns": 39518.21,
+     "max_ns": 39813.12
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     3.4,
+     4.0
+    ],
+    "p99_ns": [
+     2603.0,
+     7925.8
+    ],
+    "p99_9_ns": [
+     35192.8,
+     40009.7
+    ],
+    "p99_99_ns": [
+     38174.7,
+     42926.1
+    ],
+    "max_ns": [
+     38436.9,
+     43188.2
+    ]
+   }
+  },
+  "100k": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 0.5",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 100000,
+   "packets": 16151,
+   "lost_packets": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    0,
+    0,
+    0
+   ],
+   "sender_max_late_us": 3963.0,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 8.6,
+    "wiretap-dec": 8.6
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 0.92,
+     "p99_ns": 9.75,
+     "p99_9_ns": 35.71,
+     "p99_99_ns": 68.29,
+     "max_ns": 123.9
+    },
+    "queue_delay": {
+     "p50_ns": 1.04,
+     "p99_ns": 3.88,
+     "p99_9_ns": 21.42,
+     "p99_99_ns": 56.86,
+     "max_ns": 63.52
+    },
+    "decode_time": {
+     "p50_ns": 0.38,
+     "p99_ns": 0.58,
+     "p99_9_ns": 1.67,
+     "p99_99_ns": 10.63,
+     "max_ns": 13.46
+    },
+    "book_time": {
+     "p50_ns": 2.96,
+     "p99_ns": 7.38,
+     "p99_9_ns": 25.38,
+     "p99_99_ns": 39.07,
+     "max_ns": 57.22
+    },
+    "wire_to_book": {
+     "p50_ns": 5.46,
+     "p99_ns": 23.47,
+     "p99_9_ns": 77.82,
+     "p99_99_ns": 126.97,
+     "max_ns": 129.02
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     5.5,
+     5.5
+    ],
+    "p99_ns": [
+     11.3,
+     31.3
+    ],
+    "p99_9_ns": [
+     30.6,
+     103.3
+    ],
+    "p99_99_ns": [
+     57.2,
+     167.4
+    ],
+    "max_ns": [
+     71.4,
+     605.2
+    ]
+   }
+  },
+  "250k": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 0.5",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 250000,
+   "packets": 40607,
+   "lost_packets": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    0,
+    0,
+    0
+   ],
+   "sender_max_late_us": 5319.5,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 8.6,
+    "wiretap-dec": 8.6
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 0.92,
+     "p99_ns": 12.75,
+     "p99_9_ns": 34.85,
+     "p99_99_ns": 198.4,
+     "max_ns": 388.61
+    },
+    "queue_delay": {
+     "p50_ns": 1.0,
+     "p99_ns": 5.17,
+     "p99_9_ns": 182.53,
+     "p99_99_ns": 320.51,
+     "max_ns": 367.36
+    },
+    "decode_time": {
+     "p50_ns": 0.42,
+     "p99_ns": 0.5,
+     "p99_9_ns": 1.33,
+     "p99_99_ns": 11.29,
+     "max_ns": 15.92
+    },
+    "book_time": {
+     "p50_ns": 3.04,
+     "p99_ns": 5.92,
+     "p99_9_ns": 22.02,
+     "p99_99_ns": 105.86,
+     "max_ns": 274.43
+    },
+    "wire_to_book": {
+     "p50_ns": 5.59,
+     "p99_ns": 22.59,
+     "p99_9_ns": 267.77,
+     "p99_99_ns": 447.74,
+     "max_ns": 462.08
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     5.3,
+     5.6
+    ],
+    "p99_ns": [
+     18.5,
+     22.8
+    ],
+    "p99_9_ns": [
+     211.1,
+     341.8
+    ],
+    "p99_99_ns": [
+     368.4,
+     505.1
+    ],
+    "max_ns": [
+     447.0,
+     525.3
+    ]
+   }
+  },
+  "500k": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 0.5",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 500000,
+   "packets": 82074,
+   "lost_packets": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    0,
+    0,
+    0
+   ],
+   "sender_max_late_us": 3720.5,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 8.6,
+    "wiretap-dec": 8.6
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 0.67,
+     "p99_ns": 7.75,
+     "p99_9_ns": 164.74,
+     "p99_99_ns": 217.6,
+     "max_ns": 368.13
+    },
+    "queue_delay": {
+     "p50_ns": 0.96,
+     "p99_ns": 6.38,
+     "p99_9_ns": 503.3,
+     "p99_99_ns": 782.34,
+     "max_ns": 6701.06
+    },
+    "decode_time": {
+     "p50_ns": 0.42,
+     "p99_ns": 0.5,
+     "p99_9_ns": 1.25,
+     "p99_99_ns": 10.29,
+     "max_ns": 16.09
+    },
+    "book_time": {
+     "p50_ns": 3.21,
+     "p99_ns": 6.63,
+     "p99_9_ns": 24.93,
+     "p99_99_ns": 69.95,
+     "max_ns": 4042.75
+    },
+    "wire_to_book": {
+     "p50_ns": 5.38,
+     "p99_ns": 24.64,
+     "p99_9_ns": 664.58,
+     "p99_99_ns": 961.53,
+     "max_ns": 6754.3
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     5.3,
+     5.5
+    ],
+    "p99_ns": [
+     22.7,
+     39.1
+    ],
+    "p99_9_ns": [
+     360.4,
+     1253.4
+    ],
+    "p99_99_ns": [
+     598.0,
+     9486.3
+    ],
+    "max_ns": [
+     628.2,
+     11214.8
+    ]
+   }
+  },
+  "1M": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 0.5",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 1000000,
+   "packets": 191374,
+   "lost_packets": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    0,
+    0,
+    0
+   ],
+   "sender_max_late_us": 5038.2,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 8.6,
+    "wiretap-dec": 8.6
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 0.54,
+     "p99_ns": 2.0,
+     "p99_9_ns": 40.38,
+     "p99_99_ns": 247.29,
+     "max_ns": 655.36
+    },
+    "queue_delay": {
+     "p50_ns": 0.96,
+     "p99_ns": 4968.45,
+     "p99_9_ns": 36864.0,
+     "p99_99_ns": 41320.45,
+     "max_ns": 41779.2
+    },
+    "decode_time": {
+     "p50_ns": 0.38,
+     "p99_ns": 0.46,
+     "p99_9_ns": 0.88,
+     "p99_99_ns": 8.96,
+     "max_ns": 49.02
+    },
+    "book_time": {
+     "p50_ns": 3.54,
+     "p99_ns": 17.76,
+     "p99_9_ns": 32.09,
+     "p99_99_ns": 78.02,
+     "max_ns": 41811.97
+    },
+    "wire_to_book": {
+     "p50_ns": 5.59,
+     "p99_ns": 5005.31,
+     "p99_9_ns": 36896.77,
+     "p99_99_ns": 41385.98,
+     "max_ns": 41811.97
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     5.5,
+     5.6
+    ],
+    "p99_ns": [
+     1677.3,
+     8953.9
+    ],
+    "p99_9_ns": [
+     31375.4,
+     41091.1
+    ],
+    "p99_99_ns": [
+     36044.8,
+     45219.8
+    ],
+    "max_ns": [
+     36536.3,
+     45613.1
+    ]
+   }
+  },
+  "2M": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 0.5",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 2000000,
+   "packets": 365656,
+   "lost_packets": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    0,
+    0,
+    0
+   ],
+   "sender_max_late_us": 62635.8,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 8.6,
+    "wiretap-dec": 8.6
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 0.58,
+     "p99_ns": 11.71,
+     "p99_9_ns": 124.8,
+     "p99_99_ns": 181.63,
+     "max_ns": 290.56
+    },
+    "queue_delay": {
+     "p50_ns": 1.04,
+     "p99_ns": 104071.17,
+     "p99_9_ns": 120848.38,
+     "p99_99_ns": 122028.03,
+     "max_ns": 122159.1
+    },
+    "decode_time": {
+     "p50_ns": 0.38,
+     "p99_ns": 0.71,
+     "p99_9_ns": 1.17,
+     "p99_99_ns": 11.09,
+     "max_ns": 150.14
+    },
+    "book_time": {
+     "p50_ns": 9.75,
+     "p99_ns": 27.01,
+     "p99_9_ns": 63.77,
+     "p99_99_ns": 158.21,
+     "max_ns": 97583.1
+    },
+    "wire_to_book": {
+     "p50_ns": 14.17,
+     "p99_ns": 104071.17,
+     "p99_9_ns": 120848.38,
+     "p99_99_ns": 122028.03,
+     "max_ns": 122159.1
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     12.0,
+     14.2
+    ],
+    "p99_ns": [
+     59310.1,
+     105250.8
+    ],
+    "p99_9_ns": [
+     88277.0,
+     130220.0
+    ],
+    "p99_99_ns": [
+     90570.8,
+     132120.6
+    ],
+    "max_ns": [
+     90701.8,
+     132317.2
+    ]
+   }
+  },
+  "4M": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 0.5",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 4000000,
+   "packets": 365656,
+   "lost_packets": [
+    13465,
+    17013,
+    18771
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    13465,
+    17013,
+    18771
+   ],
+   "sender_max_late_us": 2779.0,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 4.6,
+    "wiretap-dec": 4.6
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 1.42,
+     "p99_ns": 18.85,
+     "p99_9_ns": 59.01,
+     "p99_99_ns": 111.81,
+     "max_ns": 156.54
+    },
+    "queue_delay": {
+     "p50_ns": 73793.54,
+     "p99_ns": 200802.3,
+     "p99_9_ns": 209977.34,
+     "p99_99_ns": 210632.7,
+     "max_ns": 210763.77
+    },
+    "decode_time": {
+     "p50_ns": 0.38,
+     "p99_ns": 0.58,
+     "p99_9_ns": 0.88,
+     "p99_99_ns": 8.38,
+     "max_ns": 33.76
+    },
+    "book_time": {
+     "p50_ns": 8.75,
+     "p99_ns": 18.64,
+     "p99_9_ns": 40.86,
+     "p99_99_ns": 79.74,
+     "max_ns": 92012.54
+    },
+    "wire_to_book": {
+     "p50_ns": 73793.54,
+     "p99_ns": 200802.3,
+     "p99_9_ns": 210108.42,
+     "p99_99_ns": 210632.7,
+     "max_ns": 210763.77
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     69271.6,
+     76152.8
+    ],
+    "p99_ns": [
+     195690.5,
+     203817.0
+    ],
+    "p99_9_ns": [
+     205127.7,
+     213516.3
+    ],
+    "p99_99_ns": [
+     205783.0,
+     213647.4
+    ],
+    "max_ns": [
+     205783.0,
+     541589.5
+    ]
+   }
+  },
+  "8M": {
+   "repeats": 3,
+   "setup": "sysctl -qw net.core.rmem_max=134217728",
+   "receiver": "--mode busy --rcvbuf 67108864 --warmup 0.5",
+   "guest": "receive 6.12.122+deb13-arm64 cpus=4 cmdline=console=hvc0 panic=-1 loglevel=4 role=receive",
+   "messages_per_s": 8000000,
+   "packets": 365656,
+   "lost_packets": [
+    107025,
+    113097,
+    119314
+   ],
+   "lost_in_socket": [
+    0,
+    0,
+    0
+   ],
+   "lost_in_ring": [
+    107025,
+    113097,
+    119314
+   ],
+   "sender_max_late_us": 10261.6,
+   "cpu_s": {
+    "wiretap_recv": 0.0,
+    "wiretap-rx": 2.6,
+    "wiretap-dec": 2.6
+   },
+   "latency_us": {
+    "wire_to_userspace": {
+     "p50_ns": 4.25,
+     "p99_ns": 146.94,
+     "p99_9_ns": 306.18,
+     "p99_99_ns": 522.75,
+     "max_ns": 540.67
+    },
+    "queue_delay": {
+     "p50_ns": 57344.0,
+     "p99_ns": 195297.28,
+     "p99_9_ns": 197132.29,
+     "p99_99_ns": 197132.29,
+     "max_ns": 537395.2
+    },
+    "decode_time": {
+     "p50_ns": 0.38,
+     "p99_ns": 0.75,
+     "p99_9_ns": 1.29,
+     "p99_99_ns": 11.71,
+     "max_ns": 39.81
+    },
+    "book_time": {
+     "p50_ns": 7.92,
+     "p99_ns": 20.13,
+     "p99_9_ns": 48.8,
+     "p99_99_ns": 94.78,
+     "max_ns": 93126.65
+    },
+    "wire_to_book": {
+     "p50_ns": 57376.77,
+     "p99_ns": 195297.28,
+     "p99_9_ns": 197132.29,
+     "p99_99_ns": 197132.29,
+     "max_ns": 537395.2
+    }
+   },
+   "wire_to_book_range_us": {
+    "p50_ns": [
+     40435.7,
+     85917.7
+    ],
+    "p99_ns": [
+     194510.8,
+     205258.8
+    ],
+    "p99_9_ns": [
+     196345.9,
+     205652.0
+    ],
+    "p99_99_ns": [
+     196476.9,
+     206045.2
+    ],
+    "max_ns": [
+     206045.2,
+     550502.4
+    ]
+   }
+  }
+ }
+}

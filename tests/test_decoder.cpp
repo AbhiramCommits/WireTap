@@ -22,6 +22,7 @@ std::vector<std::uint8_t> kitchen_sink_packet() {
   msgs.push_back(
       testutil::order_replace(0x0102030405060708ull, 0xAAAAAAAA55555555ull, 120, 1234600));
   msgs.push_back(testutil::trade_non_cross(0xAAAAAAAA55555555ull, 'B', 120, "AAPL", 1234600, 2));
+  msgs.push_back(testutil::executed_with_price(0xAAAAAAAA55555555ull, 20, 3, 1234700));
   // Unknown type 'R', 4-byte payload: must be skipped by length.
   msgs.push_back({0x52, 0x01, 0x02, 0x03});
   return testutil::packet(msgs, 42);
@@ -36,9 +37,9 @@ TEST(Decoder, RoundTripsEveryMessageType) {
   const auto r = dec.decode_packet(pkt.data(), pkt.size(), out);
   ASSERT_EQ(r.error, wt::DecodeError::Ok);
   EXPECT_EQ(r.sequence_number, 42u);
-  EXPECT_EQ(r.message_count, 9u);
-  EXPECT_EQ(r.updates_decoded, 8u);  // 'R' skipped
-  ASSERT_EQ(out.size(), 8u);
+  EXPECT_EQ(r.message_count, 10u);
+  EXPECT_EQ(r.updates_decoded, 9u);  // 'R' skipped
+  ASSERT_EQ(out.size(), 9u);
 
   {
     const auto& u = out[0];  // SystemEvent
@@ -95,15 +96,24 @@ TEST(Decoder, RoundTripsEveryMessageType) {
   }
   {
     const auto& u = out[7];  // TradeNonCross
-    EXPECT_EQ(u.action, wt::Action::Executed);
+    EXPECT_EQ(u.action, wt::Action::Trade);
     EXPECT_EQ(u.order_ref, 0xAAAAAAAA55555555ull);
     EXPECT_EQ(u.side, wt::Side::Buy);
     EXPECT_EQ(u.qty, 120u);
     EXPECT_EQ(u.price_ticks, 1234600);
     EXPECT_EQ(wt::symbol_string(u.symbol), "AAPL");
   }
+  {
+    const auto& u = out[8];  // ExecutedWithPrice
+    EXPECT_EQ(u.action, wt::Action::Executed);
+    EXPECT_EQ(u.order_ref, 0xAAAAAAAA55555555ull);
+    EXPECT_EQ(u.qty, 20u);
+    EXPECT_EQ(u.price_ticks, 0);
+  }
   for (const auto& u : out)
     EXPECT_EQ(u.recv_ts_ns, 999u);
+  for (std::size_t i = 1; i < out.size(); ++i)
+    EXPECT_EQ(out[i].exchange_ts_ns, testutil::kTimeNs);
 }
 
 TEST(Decoder, AppendsAcrossPackets) {
@@ -194,9 +204,9 @@ TEST(Decoder, ZeroMessageLength) {
 }
 
 TEST(Decoder, KnownTypeWrongLength) {
-  // 'A' (26 bytes) declared as 25.
+  // 'A' (36 bytes) declared as 35.
   auto pkt = testutil::packet({testutil::add_order('B', 1, 10, "AAPL", 1000000)}, 5);
-  testutil::put_be16(pkt.data() + 20, 25);
+  testutil::put_be16(pkt.data() + 20, 35);
   wt::Decoder dec;
   std::vector<wt::BookUpdate> out;
   const auto r = dec.decode_packet(pkt.data(), pkt.size(), out);
@@ -247,7 +257,7 @@ TEST(Decoder, TrailingBytesAreIgnored) {
 
 TEST(Decoder, BadSideCharYieldsUnknown) {
   auto pkt = testutil::packet({testutil::add_order('B', 1, 10, "AAPL", 1000000)}, 5);
-  pkt[20 + 2 + 9] = 'Q';  // side byte
+  pkt[20 + 2 + 19] = 'Q';  // side byte
   wt::Decoder dec;
   std::vector<wt::BookUpdate> out;
   const auto r = dec.decode_packet(pkt.data(), pkt.size(), out);

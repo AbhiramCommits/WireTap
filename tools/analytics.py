@@ -38,19 +38,16 @@ def _connect(archive):
     return con
 
 
-def _table(tbl):
-    """Render a pyarrow Table as an aligned text table (no pandas)."""
-    cols = tbl.column_names
-    rows = tbl.to_pylist()
-    widths = [len(c) for c in cols]
-    for row in rows:
-        for i, c in enumerate(cols):
-            widths[i] = max(widths[i], len(str(row[c])))
-    print("  ".join(c.ljust(widths[i]) for i, c in enumerate(cols)))
-    print("  ".join("-" * widths[i] for i in range(len(cols))))
-    for row in rows:
-        print("  ".join(str(row[c]).ljust(widths[i]) for i, c in enumerate(cols)))
-    print(f"({len(rows)} rows)")
+def _table(rel):
+    """Print the result of a query as an aligned text table."""
+    names = [column[0] for column in rel.description]
+    rows = [["" if v is None else str(v) for v in row] for row in rel.fetchall()]
+    if not rows:
+        print("(no rows)")
+        return
+    widths = [max(len(cell) for cell in column) for column in zip(names, *rows)]
+    for row in (names, *rows):
+        print("  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip())
 
 
 def _time_filter_clause(frm, to):
@@ -99,7 +96,7 @@ def cmd_rate(con, args):
         GROUP BY t ORDER BY t
         """,
         params,
-    ).fetch_arrow_table()
+    )
     _table(rel)
 
 
@@ -114,7 +111,7 @@ def cmd_top_symbols(con, args):
         GROUP BY symbol ORDER BY updates DESC LIMIT {n}
         """,
         params,
-    ).fetch_arrow_table()
+    )
     _table(rel)
 
 
@@ -144,7 +141,7 @@ def cmd_depth(con, args):
         GROUP BY sec ORDER BY sec
         """,
         params,
-    ).fetch_arrow_table()
+    )
     _table(rel)
 
 
@@ -174,7 +171,7 @@ def cmd_latency(con, args):
         GROUP BY minute ORDER BY minute
         """,
         params,
-    ).fetch_arrow_table()
+    )
     _table(rel)
 
 
@@ -202,7 +199,7 @@ def cmd_gaps(con, args):
         ORDER BY detected_ts_ns DESC LIMIT {n}
         """,
         params,
-    ).fetch_arrow_table()
+    )
     _table(rel)
 
 

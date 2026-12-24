@@ -1,4 +1,4 @@
-// wiretap/decoder.hpp - bounds-checked ITCH 5.0 (subset) packet decoder.
+// wiretap/decoder.hpp - bounds-checked ITCH 5.0 packet decoder.
 
 #pragma once
 

@@ -1,93 +1,69 @@
 # WireTap
 
-A low-latency UDP multicast market-data feed handler: lock-free receive and
-decode in C++17, a Parquet data lake with a DuckDB query layer, and a live
-React dashboard — all reproducible from committed scripts.
+A market-data feed handler in C++17. It receives Nasdaq ITCH 5.0 messages over UDP multicast, keeps an order book per stock, and
+fetches lost packets again over TCP. Every update can go to a Parquet archive and a live dashboard.
 
-![dashboard](docs/dashboard.png)
+**Measured on:** two Linux 6.12 virtual machines with 4 CPUs each, on an Apple M3.
 
-WireTap ingests a MoldUDP64-framed NASDAQ ITCH-5.0 subset at >1M msgs/s,
-maintains a per-symbol limit order book, heals sequence gaps over TCP,
-measures end-to-end latency in four stages with full-distribution
-HdrHistograms, archives every update to partitioned Parquet, and streams the
-book + latency tails to a browser at 10 Hz.
+![Dashboard with an order book, message rate, latency histogram and gap log](docs/dashboard.png)
 
-## Headline numbers
+*The dashboard during the demo, with synthetic data and 10% of packets dropped on purpose.*
 
-Measured by `./bench/run_bench.sh` + `bench/analyze.py` (medians of 5 repeats,
-95% bootstrap CIs; full table in [bench/REPORT.md](bench/REPORT.md) and
-[plots](bench/plots.html)). Environment: Linux 6.10 VM (Docker Desktop,
-8 vCPUs, shared cores), busy-poll, batch 32, pinned, 500k msgs/s.
+## Results
 
-| | throughput | wire→book p50 | wire→book p99 | wire→book p99.9 |
-|---|---|---|---|---|
-| untuned (defaults) | 0.35M msgs/s | 266 us | 87.8 ms | 107.5 ms |
-| tuned (pinned, batch 32) | 0.36M msgs/s | 271 us | 85.3 ms | 91.7 ms |
+One machine sends a real trading day (30 December 2019), the other receives it. Latency runs from the kernel's receive timestamp to the
+updated book. Median of three runs:
 
-Hardware context, per-knob deltas, and what could not be measured here are in
-[docs/TUNING.md](docs/TUNING.md) — nothing in this repo's docs is an invented
-number.
+| Messages/s | p50 | p99 | p99.9 | Lost packets |
+|---|---:|---:|---:|---:|
+| market open, original timing | 2.8 µs | 22 µs | 1.1 ms | 0 |
+| 500,000 | 4.1 µs | 13 µs | 50 µs | 0 |
+| 1,000,000 | 4.2 µs | 35 µs | 545 µs | 0 |
+| 2,000,000 | 8.5 µs | 150 µs | 1.5 ms | 0 |
+| 4,000,000 | 17 µs | 15 ms | 21 ms | 0 in two runs, 23,149 in one |
 
-## Quickstart
+**The optimization that mattered:** open orders were in a `std::unordered_map`, which stopped the book for tens of milliseconds each time it
+grew. A flat table allocated at startup cut p99 at 1,000,000 messages per second from 5.0 ms to 31 µs, and at the market open from 4.4 ms to 23 µs.
+
+**The setting that mattered:** giving the two threads their own isolated CPUs kept p99.9 at the open below 0.2 ms in all three runs. Without it, runs
+ranged from 0.05 to 1.9 ms.
+
+All rates, settings and the spread between runs: [measurements](docs/measurements.md).
+
+## How it works
+
+1. The **receive thread** reads packets in batches (`recvmmsg`) and writes them into a lock-free ring.
+2. The **book thread** checks and decodes them, puts them in order, requests missing ones and updates the books.
+3. The **archive thread** writes Parquet files and feeds the dashboard.
+
+More: [architecture](docs/ARCHITECTURE.md), [wire format](docs/wire-format.md).
+
+## Run it
 
 ```sh
-# local build + tests
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 ctest --test-dir build --output-on-failure
-
-# one-command demo stack (feedgen -> handler -> retransmit server -> dashboard)
-./scripts/demo.sh                     # 5-minute feed at 100k msgs/s
-WIRETAP_DURATION=30 ./scripts/demo.sh # quick 30-second run
+WIRETAP_DURATION=60 ./scripts/demo.sh        # needs Docker; dashboard at localhost:8088
+python3 tools/analytics.py --archive demo/archive top-symbols --n 10
 ```
 
-Then open http://localhost:8088. The demo feed drops ~10% of packets on
-purpose so the dashboard's gap/recovery panel has something to show.
+Without Apache Arrow, add `-DWIRETAP_BUILD_ARCHIVE=OFF`. For real data, unpack a day from
+[emi.nasdaq.com/ITCH](https://emi.nasdaq.com/ITCH/) and send it with `build/itchsend`. Nasdaq's data is not in this repo.
 
-Feed + receive on the loopback:
+## Checked and not checked
 
-```sh
-python3 tools/feedgen.py --mode udp --iface lo --rate 200000 --duration 30
-./build/wiretap_recv --iface lo --mode busy --recover 127.0.0.1:38899 \
-  --archive-dir ./archive --dash-socket /tmp/wiretap-dash.sock
-```
+- **Checked:** the first 12 million messages of the real day, against a separate Python program: same number of open orders, two-sided books and crossed books. Tests also run with
+  address, undefined-behavior and thread sanitizers, and a fuzzer runs on the decoder.
+- **Not checked:** physical machines, real network cards and hardware timestamps.
 
-Query the archive:
+## Limitations
 
-```sh
-python3 tools/analytics.py --archive ./archive rate --bucket 1
-python3 tools/analytics.py --archive ./archive top-symbols --n 10
-python3 tools/analytics.py --archive ./archive depth --symbol SYM00000
-python3 tools/analytics.py --archive ./archive latency
-python3 tools/analytics.py --archive ./archive gaps
-```
+- Sequence numbers count packets. Nasdaq's own protocol counts messages, so it can't connect to a real feed.
+- No session login, heartbeats or auction messages.
+- Growing past `--max-orders` (default 2 million) brings the long pauses back.
 
-## Docs
+## What I learned
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — thread/data-flow diagram,
-  packet lifetime, and the rationale for every hot-path decision
-- [docs/TUNING.md](docs/TUNING.md) — Linux tuning knobs with measured deltas
-  (and explicit statements of what could not be measured)
-- [docs/wire-format.md](docs/wire-format.md) — the MoldUDP64/ITCH wire format
-- [docs/perf-stat.txt](docs/perf-stat.txt),
-  [docs/flamegraph-wiretap.svg](docs/flamegraph-wiretap.svg) — profile of a
-  representative run
-- [CONTRIBUTING.md](CONTRIBUTING.md) — build/test/lint/bench conventions
-
-## What's real vs synthetic
-
-**Real**: the receive path (busy-poll/epoll `recvmmsg`, kernel timestamping,
-SPSC ring, bounds-checked decode, gap tracking + reorder window, TCP gap
-recovery, per-symbol limit order book), the archive writer (Parquet, ZSTD,
-hive-partitioned), the DuckDB query layer, the 10 Hz dashboard, the benchmark
-harness, the profile/flamegraph, and every measurement in the docs — all
-reproduced by committed scripts.
-
-**Synthetic**: the feed. `tools/feedgen.py` generates a deterministic,
-seeded, ITCH-format stream with a synthetic order lifecycle — realistic
-wiring, fictional market data. There is no exchange connection, no session
-protocol (login/sequence negotiation), and the retransmission server is a
-tool, not an exchange service.
-
-Measurements were produced on the hardware stated in
-[docs/TUNING.md](docs/TUNING.md); running the same scripts elsewhere will
-give different absolute numbers (the deltas are the point).
+- Medians hid the problem. p50 was under 6 µs while some updates waited 40 ms.
+- The profiler pointed at the wrong place. It shows where time goes on average, and a rare pause barely shows up there.
+- Test data I generate myself can't show that I misread the format. The first version passed all its tests and could not have read Nasdaq's files.
