@@ -5,6 +5,7 @@ add_executable(wiretap_tests
   test_roundtrip.cpp
   test_spsc_ring.cpp
   test_book_builder.cpp
+  test_order_table.cpp
   test_receiver.cpp
   test_time_base.cpp
   test_latency.cpp

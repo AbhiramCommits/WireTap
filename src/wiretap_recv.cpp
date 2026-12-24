@@ -69,7 +69,8 @@ struct Options {
   double duration = 0.0;  // 0 = until SIGINT
   double warmup = 0.0;    // seconds of latency recording suppressed at startup
   bool build_book = true;
-  std::string recover_addr;  // "host:port" for gap recovery
+  std::size_t max_orders = 2'000'000;  // open orders to allocate for
+  std::string recover_addr;            // "host:port" for gap recovery
   std::size_t reorder_window = 1024;
   std::uint64_t recover_timeout_ms = 1000;
   std::string latency_dir = ".";
@@ -101,6 +102,7 @@ void usage(const char* argv0) {
       "  --duration SEC        stop after N seconds (default: until SIGINT)\n"
       "  --warmup SEC          discard latency samples for the first N seconds\n"
       "  --no-book             decode but skip book building\n"
+      "  --max-orders N        open orders to allocate memory for (default 2000000)\n"
       "  --recover HOST:PORT   enable gap recovery via TCP retransmission server\n"
       "  --reorder-window N    out-of-order packet buffer (default 1024)\n"
       "  --recover-timeout-ms N  declare a gap permanently lost after N ms (default 1000)\n"
@@ -201,6 +203,11 @@ bool parse_args(int argc, char** argv, Options& o) {
       o.warmup = std::atof(v);
     } else if (a == "--no-book") {
       o.build_book = false;
+    } else if (a == "--max-orders") {
+      const char* v = next("--max-orders");
+      if (!v)
+        return false;
+      o.max_orders = static_cast<std::size_t>(std::strtoull(v, nullptr, 10));
     } else if (a == "--recover") {
       const char* v = next("--recover");
       if (!v)
@@ -578,6 +585,8 @@ bool parse_toml(const std::string& path, Options& o) {
         set_int("fifo_priority", &o.fifo_priority);
       else if (key == "reorder_window")
         o.reorder_window = static_cast<std::size_t>(std::stoull(value));
+      else if (key == "max_orders")
+        set_int("max_orders", &o.max_orders);
       else if (key == "recover_timeout_ms")
         set_int("recover_timeout_ms", &o.recover_timeout_ms);
       else if (key == "metrics_port")
@@ -716,7 +725,7 @@ int main(int argc, char** argv) {
   wiretap::Decoder dec;
   std::unique_ptr<wiretap::BookBuilder> book;
   if (o.build_book)
-    book = std::make_unique<wiretap::BookBuilder>();
+    book = std::make_unique<wiretap::BookBuilder>(o.max_orders);
 
   wiretap::GapTracker tracker(o.reorder_window, o.recover_timeout_ms * 1000000ull);
   wiretap::SpscRing<wiretap::GapRequest> gap_ring(64);
@@ -897,10 +906,12 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(c.decode_errors.load(std::memory_order_relaxed)));
   }
   if (book) {
-    std::fprintf(stderr, "book: symbols %llu | open orders %llu | unknown refs %llu\n",
+    std::fprintf(stderr,
+                 "book: symbols %llu | open orders %llu | unknown refs %llu | table growths %llu\n",
                  static_cast<unsigned long long>(book->symbol_count()),
                  static_cast<unsigned long long>(book->order_count()),
-                 static_cast<unsigned long long>(book->unknown_ref_events()));
+                 static_cast<unsigned long long>(book->unknown_ref_events()),
+                 static_cast<unsigned long long>(book->order_table_growths()));
   }
   std::fprintf(
       stderr, "timestamps: hw=%llu sw=%llu userspace=%llu\n",

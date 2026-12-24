@@ -39,59 +39,55 @@ void BookBuilder::apply(const BookUpdate& u) {
       }
       SymbolBook& sb = it->second;
       const std::uint32_t price = static_cast<std::uint32_t>(u.price_ticks);
-      orders_.emplace(u.order_ref, OrderRecord{key, u.side, price, u.qty});
+      if (!orders_.insert(u.order_ref, OrderRecord{&sb, price, u.qty, u.side})) {
+        unknown_.fetch_add(1, std::memory_order_relaxed);
+        break;
+      }
       add_level(sb, u.side, price, u.qty);
-      order_count_.fetch_add(1, std::memory_order_relaxed);
       break;
     }
 
     case Action::Executed:
     case Action::Canceled: {
-      auto it = orders_.find(u.order_ref);
-      if (it == orders_.end()) {
+      OrderRecord* o = orders_.find(u.order_ref);
+      if (o == nullptr) {
         unknown_.fetch_add(1, std::memory_order_relaxed);
         break;
       }
-      OrderRecord& o = it->second;
-      SymbolBook& sb = symbols_.find(o.symbol_key)->second;
-      const std::uint64_t q = std::min<std::uint64_t>(u.qty, o.qty);  // never trust the feed
-      remove_level(sb, o.side, o.price_ticks, q);
-      o.qty -= static_cast<std::uint32_t>(q);
-      if (o.qty == 0) {
-        orders_.erase(it);
-        order_count_.fetch_sub(1, std::memory_order_relaxed);
-      }
+      const std::uint32_t q = std::min(u.qty, o->qty);  // never trust the feed
+      remove_level(*o->book, o->side, o->price_ticks, q);
+      o->qty -= q;
+      if (o->qty == 0)
+        orders_.erase(u.order_ref);
       break;
     }
 
     case Action::Deleted: {
-      auto it = orders_.find(u.order_ref);
-      if (it == orders_.end()) {
+      const OrderRecord* o = orders_.find(u.order_ref);
+      if (o == nullptr) {
         unknown_.fetch_add(1, std::memory_order_relaxed);
         break;
       }
-      SymbolBook& sb = symbols_.find(it->second.symbol_key)->second;
-      remove_level(sb, it->second.side, it->second.price_ticks, it->second.qty);
-      orders_.erase(it);
-      order_count_.fetch_sub(1, std::memory_order_relaxed);
+      remove_level(*o->book, o->side, o->price_ticks, o->qty);
+      orders_.erase(u.order_ref);
       break;
     }
 
     case Action::Replaced: {
       // 'U' carries no symbol: the new order inherits the original's.
-      auto old = orders_.find(u.order_ref_old);
-      if (old == orders_.end()) {
+      const OrderRecord* old = orders_.find(u.order_ref_old);
+      if (old == nullptr) {
         unknown_.fetch_add(1, std::memory_order_relaxed);
         break;
       }
-      const std::uint64_t key = old->second.symbol_key;
-      const Side side = old->second.side;
-      const std::uint32_t price = static_cast<std::uint32_t>(u.price_ticks);
-      SymbolBook& sb = symbols_.find(key)->second;
-      remove_level(sb, side, old->second.price_ticks, old->second.qty);
-      orders_.erase(old);
-      orders_.emplace(u.order_ref, OrderRecord{key, side, price, u.qty});
-      add_level(sb, side, price, u.qty);
+      const OrderRecord o{old->book, static_cast<std::uint32_t>(u.price_ticks), u.qty, old->side};
+      remove_level(*old->book, old->side, old->price_ticks, old->qty);
+      orders_.erase(u.order_ref_old);
+      if (!orders_.insert(u.order_ref, o)) {
+        unknown_.fetch_add(1, std::memory_order_relaxed);
+        break;
+      }
+      add_level(*o.book, o.side, o.price_ticks, o.qty);
       break;
     }
 
@@ -101,6 +97,7 @@ void BookBuilder::apply(const BookUpdate& u) {
     default:
       break;  // not book state
   }
+  order_count_.store(orders_.size(), std::memory_order_relaxed);
 }
 
 bool BookBuilder::snapshot(const char symbol[8], std::size_t depth, DepthSnapshot& out) const {
