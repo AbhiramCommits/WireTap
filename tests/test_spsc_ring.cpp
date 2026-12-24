@@ -84,48 +84,36 @@ TEST(SpscRing, SingleSlotBounce) {
 
 TEST(SpscRing, StressTenMillionItemsFifoNoLoss) {
   constexpr std::uint64_t kTotal = 10'000'000;
-  wt::SpscRing<Item> ring(1u << 20);
+  wt::SpscRing<Item> ring(1u << 10);  // small enough to run full now and then
 
-  std::atomic<bool> producer_done{false};
-  std::atomic<std::uint64_t> pushed{0};
-
+  std::uint64_t rejected = 0;
   std::thread producer([&] {
-    for (std::uint64_t i = 0; i < kTotal; ++i) {
-      while (!ring.try_push(make_item(i))) {
-        // Never blocks forever: the consumer keeps up by design.
-        ASSERT_LT(ring.drops(), 1u);
+    for (std::uint64_t i = 0; i < kTotal;) {
+      if (ring.try_push(make_item(i))) {
+        ++i;
+      } else {
+        ++rejected;
+        std::this_thread::yield();
       }
-      pushed.fetch_add(1, std::memory_order_relaxed);
     }
-    producer_done.store(true, std::memory_order_release);
   });
 
-  std::uint64_t popped = 0;
   Item out;
-  bool saw_gap = false;
-  std::uint64_t expected = 0;
-  while (!producer_done.load(std::memory_order_acquire) || popped < kTotal) {
+  bool intact = true;
+  for (std::uint64_t expected = 0; expected < kTotal;) {
     if (!ring.try_pop(out)) {
-      if (producer_done.load(std::memory_order_acquire))
-        break;
+      std::this_thread::yield();
       continue;
     }
-    if (out.seq != expected)
-      saw_gap = true;  // FIFO violation
-    for (int i = 0; i < 7; ++i) {
-      if (out.payload[i] != expected * 31 + static_cast<std::uint64_t>(i)) {
-        saw_gap = true;  // corruption
-      }
-    }
+    intact &= out.seq == expected;
+    for (int i = 0; i < 7; ++i)
+      intact &= out.payload[i] == expected * 31 + static_cast<std::uint64_t>(i);
     ++expected;
-    ++popped;
   }
   producer.join();
 
-  EXPECT_EQ(pushed.load(), kTotal);
-  EXPECT_EQ(popped, kTotal);
-  EXPECT_FALSE(saw_gap);
-  EXPECT_EQ(ring.drops(), 0u);  // zero loss when the consumer keeps up
+  EXPECT_TRUE(intact);  // in order, nothing lost, repeated or torn
+  EXPECT_EQ(ring.drops(), rejected);
   EXPECT_TRUE(ring.empty());
 }
 

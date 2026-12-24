@@ -16,3 +16,4 @@ target_link_libraries(wiretap_tests PRIVATE wiretap GTest::gtest_main)
 target_compile_definitions(wiretap_tests PRIVATE
   WIRETAP_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 add_test(NAME wiretap_tests COMMAND wiretap_tests)
+set_tests_properties(wiretap_tests PROPERTIES TIMEOUT 300)
